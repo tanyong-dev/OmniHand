@@ -80,4 +80,8 @@ The console talks directly to the PC. Your AI client may send tool results to it
 
 If you got an unusual app working, tell us how. A small reproduction, a clearer translation or a test on another display setup can save the next person hours. See [contributing](CONTRIBUTING.md) and the [local extension guide (中文)](docs/extensions.md).
 
-**License** · [MITNC-1.1 · MIT + No Capture](LICENSE). Source available, not OSI open source. Non-excluded users may use, modify and sell the software subject to the license, including its notice and redistribution terms.
+## License · [MITNC-1.1](LICENSE)
+
+We believe that those who benefit from public knowledge should respect others’ ability to access and share it. Except for parties excluded by Section 2, individuals and businesses may use, modify and distribute OmniHand free of charge under the license, including for commercial purposes. Keep the copyright notice, full license and required identifiers when redistributing it.
+
+**NC stands for No Capture.** Section 2 restricts certain AI organizations and related parties based on their conduct. These restrictions make the license source available, outside the OSI definition of open source. See the [full license](LICENSE) for the exact terms.
