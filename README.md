@@ -4,6 +4,8 @@
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+  <br>
+  <a href="https://tanyong-dev.github.io/OmniHand/?lang=en">Homepage</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">Download v0.16.0</a>
 </p>
 
 **OmniHand lets you and your AI agent operate a Windows PC from the same Mac console.** Watch a live window, hand a task to your agent over MCP, and take over when you need to. Optional SSH and SFTP bring the shell and files into the same workflow.

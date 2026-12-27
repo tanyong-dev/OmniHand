@@ -4,6 +4,8 @@
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+  <br>
+  <a href="https://tanyong-dev.github.io/OmniHand/?lang=ja">公式サイト</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">ダウンロード v0.16.0</a>
 </p>
 
 **OmniHand は、Mac から人と AI が同じ Windows PC を操作するためのツールです。** 画面を見ながら MCP 経由で AI に作業を任せ、判断が必要になったら自分で引き継げます。既存の SSH 設定を使えば、コマンドの実行やファイル転送もできます。

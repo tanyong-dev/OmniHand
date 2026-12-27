@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 470">
+  <defs>
+    <linearGradient id="blue" x2=".25" y2="1">
+      <stop stop-color="#398dff"/><stop offset="1" stop-color="#1641c9"/>
+    </linearGradient>
+    <g id="panel">
+      <rect width="299" height="189" rx="15" stroke-width="2"/>
+      <path d="M0 35h299" fill="none" stroke-width="1.5"/>
+      <path d="M19 18h1m13 0h1m13 0h1" stroke-width="7" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#528cff" stroke-opacity=".46">
+      <circle cx="291" cy="235" r="199" stroke-dasharray="3 7"/>
+      <ellipse cx="291" cy="235" rx="268" ry="147" transform="rotate(-29 291 235)"/>
+      <path d="M0 271h60l50-50h100M50 271h30l99 99h256l74-74h51"/>
+    </g>
+    <path d="M25 271h35l50-50h37" stroke="#83ffe2" stroke-width="3"/>
+    <g fill="#8cf6da"><circle cx="60" cy="271" r="5"/><circle cx="465" cy="78" r="4"/><circle cx="435" cy="370" r="4"/></g>
+    <g transform="translate(69 64) scale(1.08) translate(-754 -24)">
+    <g transform="translate(754 106) skewY(-9)">
+      <use href="#panel" fill="#112955" stroke="#4a81c8"/>
+      <path d="M30 73l14 12-14 12m25 0h30" stroke="#7effdf" stroke-width="5"/>
+      <path d="M30 133h94m-94 16h43" stroke="#5283c3" stroke-width="5"/>
+    </g>
+    <g transform="translate(862 119) skewY(-9)">
+      <use href="#panel" fill="url(#blue)" stroke="#a6d5ff"/>
+      <circle cx="149" cy="109" r="54" stroke="#8cd8ff" stroke-width="1.5"/>
+      <circle cx="149" cy="109" r="36" fill="#79ffe0" fill-opacity=".19" stroke="#79ffe0" stroke-width="2"/>
+      <circle cx="149" cy="109" r="16" fill="#79ffe0"/>
+      <path d="M44 109h35m139 0h35m-104-56v13m0 86v14" stroke="#98d7ff" stroke-width="2"/>
+    </g>
+    <g transform="translate(1010 204) rotate(-19)">
+      <path d="M-10 41V3a10 10 0 0 1 20 0v29a10 10 0 0 1 20 0v5a10 10 0 0 1 20 0v7q18-5 18 12v20q0 13-14 30H0q-5-12-20-28l-18-25q-3-15 11-12l17 14Z" fill="#fff" stroke="#0b1830" stroke-width="5"/>
+      <path d="M10 31v16m20-11v14m20-8v12" stroke="#0b1830" stroke-width="4"/>
+    </g>
+    </g>
+  </g>
+</svg>

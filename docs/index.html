@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080f20">
+  <title>OmniHand · Remote control for people and AI</title>
+  <meta name="description" content="Control a Windows PC from your Mac. Live video, app input, SSH, file transfers and MCP for AI agents in one console.">
+  <link rel="icon" href="assets/mark.svg">
+  <link rel="stylesheet" href="assets/site.css">
+  <script defer src="assets/site.js"></script>
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="OmniHand">
+      <a href="#top" class="brand"><img src="assets/mark.svg" alt="" width="34" height="34">OmniHand</a>
+      <a class="wide" href="#start" data-i="start">Get started</a>
+      <a class="wide" href="#roadmap" data-i="road">Roadmap</a>
+      <a href="https://github.com/tanyong-dev/OmniHand">GitHub ↗</a>
+      <select id="lang" aria-label="Language / 语言 / 言語">
+        <option value="en">English</option><option value="zh">简体中文</option><option value="ja">日本語</option>
+      </select>
+    </nav>
+  </header>
+  <main id="top">
+    <section class="hero">
+      <div class="wrap">
+        <div class="copy">
+          <a class="version" href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">v0.16.0 <span data-i="preview">Developer preview</span> ↗</a>
+          <h1>OmniHand</h1>
+          <h2 data-i="headline">Remote control for people and AI.</h2>
+          <p data-i="summary">Operate a Windows PC from your Mac over a local network. Watch live video, control an app or give your agent a task via MCP.</p>
+          <div class="actions">
+            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/OmniHand-0.16.0-Mac-arm64.zip">
+              <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V5h18v13M1 19h22M12 8v7m-3-3 3 3 3-3"/></svg>
+              <span>macOS<small>14+ · Apple Silicon</small></span>
+            </a>
+            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/OmniHand-0.16.0-Windows-x64.zip">
+              <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h20v14H2zM8 21h8m-4-4v4M12 6v8m-3-3 3 3 3-3"/></svg>
+              <span>Windows<small>x64 · ZIP</small></span>
+            </a>
+          </div>
+          <div class="notes"><span data-i="notice">Chinese UI · Mac not notarized · Windows unsigned</span> · <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/SHA256SUMS">SHA256</a></div>
+        </div>
+        <img class="art" src="assets/control.svg" width="560" height="470" alt="">
+      </div>
+    </section>
+    <section id="start" class="wrap body">
+      <div><small>01 / LAN</small><h2 data-i="pair">Pair your devices</h2></div>
+      <ol>
+        <li><b>Windows</b><p data-i="host">Unzip and run device-desk.exe. Select your LAN address, keep approval mode and click 开启共享 (Start sharing).</p></li>
+        <li><b>macOS</b><p data-i="mac">Unzip and open OmniHand.app. Add the Windows address, click 连接设备 (Connect) and compare all eight groups of the pairing code before confirming on both devices.</p></li>
+        <li><b data-i="first">Choose a window</b><p data-i="window">Open 窗口 to watch live. Use 截图操作 for mouse and keyboard actions on a fresh app capture. The full desktop is view-only.</p></li>
+      </ol>
+    </section>
+    <section class="wrap body" id="mcp">
+      <div><small>02 / MCP</small><h2 data-i="agent">Invite your agent</h2></div>
+      <div>
+        <p data-i="instruction">Click 复制 MCP 配置 on the Mac and paste the settings into your stdio MCP client. Keep the console open. Try a read-only request:</p>
+        <blockquote data-i="prompt">“Check the GPU load on my test PC and show me the latest shared log lines.”</blockquote>
+        <a href="https://github.com/tanyong-dev/OmniHand/blob/main/docs/mcp.md" data-i="guide" id="manual">MCP field guide ↗</a>
+      </div>
+    </section>
+    <section class="wrap body" id="roadmap">
+      <div><small>03 / NEXT</small><h2 data-i="road">Roadmap</h2></div>
+      <div>
+        <h3 data-i="goal">One install per device.</h3>
+        <p data-i="next">Next: direct mouse and keyboard control on live video, explicit handoff between you and your agent, internet connections and Windows-to-Mac control.</p>
+        <a id="plan" href="https://github.com/tanyong-dev/OmniHand/blob/main/ROADMAP.md" data-i="plan">Explore milestones ↗</a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <strong>OmniHand</strong>
+    <a href="https://github.com/tanyong-dev/OmniHand/releases" data-i="releases">Releases</a>
+    <a href="https://github.com/tanyong-dev/OmniHand/blob/main/SECURITY.md" data-i="security">Security</a>
+    <a href="https://github.com/tanyong-dev/OmniHand/blob/main/LICENSE">MITNC-1.1</a>
+  </footer>
+</body>
+</html>

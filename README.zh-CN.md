@@ -4,6 +4,8 @@
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+  <br>
+  <a href="https://tanyong-dev.github.io/OmniHand/?lang=zh">项目主页</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">下载 v0.16.0</a>
 </p>
 
 **OmniHand 让你和 AI 在同一个 Mac 控制台上操作 Windows 电脑。** 你可以看实时画面，把任务交给 AI，遇到需要判断的地方再亲自接手。接入已有的 SSH 配置后，还可以执行命令、传输文件。
