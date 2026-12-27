@@ -1,0 +1,37 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS · Rust and console
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --locked
+      - run: bash scripts/build-console.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable
+
+  windows:
+    name: Windows · Host and browser extension
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable build --locked --bin device-desk --bin device-agent
+      - run: cargo +stable build --locked --manifest-path extensions/browser/Cargo.toml

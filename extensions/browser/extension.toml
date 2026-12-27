@@ -1,0 +1,19 @@
+[extension]
+id = "device-lab.browser"
+name = "Browser"
+version = "0.1.0"
+api_version = 1
+platforms = ["windows"]
+
+[runtime]
+type = "process"
+entry = "browser.exe"
+startup = "on-demand"
+idle_timeout = 0
+sha256 = "@DIGEST@"
+
+[permissions]
+capabilities = ["browser.detect"]
+
+[tools]
+names = ["browser_probe"]

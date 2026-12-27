@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 336" width="1280" height="336" role="img" aria-labelledby="title">
+  <title id="title">OmniHand — MCP / SSH / SFTP</title>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".2">
+      <stop stop-color="#080f21"/><stop offset="1" stop-color="#10295a"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".25" y2="1">
+      <stop stop-color="#398dff"/><stop offset="1" stop-color="#1641c9"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#a3cfff" opacity=".28"/>
+    </pattern>
+    <g id="panel">
+      <rect width="299" height="189" rx="15" stroke-width="2"/>
+      <path d="M0 35h299" fill="none" stroke-width="1.5"/>
+      <path d="M19 18h1m13 0h1m13 0h1" stroke-width="7" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="1280" height="336" rx="22" fill="url(#ink)"/>
+  <rect width="1280" height="336" rx="22" fill="url(#grid)"/>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <g transform="translate(73 96)">
+      <rect width="98" height="98" rx="24" fill="url(#blue)" stroke="#8ac6ff" stroke-width="1.5"/>
+      <rect x="15" y="22" width="68" height="46" rx="8" stroke="white" stroke-width="5"/>
+      <path d="M36 79h26" stroke="white" stroke-width="5"/>
+      <path d="M25 46h11l6-13 10 25 8-17 4 5h9" stroke="#62ffdd" stroke-width="5"/>
+    </g>
+    <text x="196" y="181" fill="#f5f8ff" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="98" letter-spacing="-3">OmniHand</text>
+    <text x="78" y="249" fill="#7ff8da" font-family="Menlo,Consolas,monospace" font-size="23" letter-spacing="4">MCP  /  SSH  /  SFTP</text>
+    <path d="M471 241h156l53-53h154M619 241h76l45 45h305l88-88h147" stroke="#4072ae" stroke-width="1.6"/>
+    <path d="M585 241h42l53-53h61" stroke="#67f4d6" stroke-width="3"/>
+    <circle cx="627" cy="241" r="5" fill="#70ffe2"/>
+    <g transform="translate(754 106) skewY(-9)">
+      <use href="#panel" fill="#112955" stroke="#4a81c8"/>
+      <path d="M30 73l14 12-14 12m25 0h30" stroke="#7effdf" stroke-width="5"/>
+      <path d="M30 133h94m-94 16h43" stroke="#5283c3" stroke-width="5"/>
+    </g>
+    <g transform="translate(862 119) skewY(-9)">
+      <use href="#panel" fill="url(#blue)" stroke="#a6d5ff"/>
+      <circle cx="149" cy="109" r="54" stroke="#8cd8ff" stroke-width="1.5"/>
+      <circle cx="149" cy="109" r="36" fill="#79ffe0" fill-opacity=".19" stroke="#79ffe0" stroke-width="2"/>
+      <circle cx="149" cy="109" r="16" fill="#79ffe0"/>
+      <path d="M44 109h35m139 0h35m-104-56v13m0 86v14" stroke="#98d7ff" stroke-width="2"/>
+    </g>
+    <g transform="translate(1010 204) rotate(-19)">
+      <path d="M-10 41V3a10 10 0 0 1 20 0v29a10 10 0 0 1 20 0v5a10 10 0 0 1 20 0v7q18-5 18 12v20q0 13-14 30H0q-5-12-20-28l-18-25q-3-15 11-12l17 14Z" fill="#fff" stroke="#0b1830" stroke-width="5"/>
+      <path d="M10 31v16m20-11v14m20-8v12" stroke="#0b1830" stroke-width="4"/>
+    </g>
+  </g>
+</svg>

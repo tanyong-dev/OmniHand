@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security report · 私下报告安全问题
+    url: https://github.com/tanyong-dev/OmniHand/security/advisories/new
+    about: Please keep sensitive details out of public issues. 请勿在公开问题中提交敏感信息。
