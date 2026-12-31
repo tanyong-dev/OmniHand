@@ -7,10 +7,11 @@
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleExecutable</key><string>DeviceLab</string>
 <key>CFBundleIconFile</key><string>DeviceLab</string>
-<key>CFBundleShortVersionString</key><string>0.16.0</string>
+<key>CFBundleShortVersionString</key><string>0.21.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSBonjourServices</key><array><string>_omnihand._tcp</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>连接你在 OmniHand 登记的局域网测试设备。</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

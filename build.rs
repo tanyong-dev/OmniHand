@@ -32,6 +32,7 @@ fn main() {
     resource(&mut bytes, 0, 0, &[]);
     resource(&mut bytes, 3, 1, &icon);
     resource(&mut bytes, 5, 101, &dialog::template());
+    resource(&mut bytes, 5, 102, &dialog::lan_template());
     resource(&mut bytes, 14, 1, &group);
     resource(&mut bytes, 24, 1, &manifest);
     let res = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("device-desk.res");

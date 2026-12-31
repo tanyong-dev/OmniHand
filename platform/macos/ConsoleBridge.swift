@@ -152,7 +152,7 @@ private struct Command: Decodable {
     }
 }
 
-private extension Peer {
+extension Peer {
     var paired: Bool {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         let name = "pair-" + device.pairingID.lowercased() + ".v1"
@@ -169,7 +169,7 @@ private extension Peer {
         var info = summary
         info["replay"]=live.report
         info["appReportedFps"]=channels[Feature.logs.id].appFPS
-        info["ssh"] = ["configured":device.sshConfigured,"jobs":ssh.jobs.map { $0.summary }] as [String:Any]
+        info["ssh"] = ["configured":device.sshConfigured && !link.p2p,"jobs":ssh.jobs.map { $0.summary }] as [String:Any]
         for (key, channel) in zip(["performance","window","transfer","logs"],channels) {
             info[key] = channel.report
         }
@@ -188,13 +188,18 @@ private extension Channel {
         }
         if feature == .window {info["locked"]=locked}
         if let runID {
-            if runID == "desktop" { info["desktop"]=true }
+            if desktop { info["desktop"]=true; info["consolePointer"]=desktopControl }
             else if runID.hasPrefix("app:") {info["appId"]=String(runID.dropFirst(4))}
             else {info["runId"]=runID}
         }
         guard phase == .active else { return info }
         switch feature {
-        case .window: info["interactive"] = click
+        case .window:
+            info["interactive"] = click
+            if let live = owner?.live, shot == nil, live.runner == nil, live.visible {
+                info["message"] = "回放 · 只读"
+                if error.isEmpty { info["error"] = live.error }
+            }
         case .performance: info["sessionId"] = session
         case .logs:
             // Bound response size even if a single line is thousands of characters.

@@ -47,7 +47,7 @@ fn accept_once(listener: TcpListener, wait: Duration) -> Result<TcpStream> {
 fn accept_until(
     listener: &TcpListener,
     wait: Duration,
-    stopped: impl Fn() -> bool,
+    mut stopped: impl FnMut() -> bool,
 ) -> Result<TcpStream> {
     let until = Instant::now() + wait;
     let stream = loop {
@@ -164,7 +164,7 @@ impl Wire {
 
 mod hub;
 #[cfg(unix)]
-pub use hub::mac::{broker, via};
+pub use hub::mac::{broker, join_by_id, via};
 
 enum Transport {
     Direct(Wire, Box<TransportState>),
@@ -219,12 +219,27 @@ impl Session {
         purpose: &[u8],
         private: &[u8],
     ) -> Result<(Self, String)> {
+        Self::handshake_with_key(stream, initiator, purpose, private, None)
+    }
+
+    fn handshake_with_key(
+        stream: TcpStream,
+        initiator: bool,
+        purpose: &[u8],
+        private: &[u8],
+        psk: Option<&[u8; 32]>,
+    ) -> Result<(Self, String)> {
         stream.set_nodelay(true)?;
         let mut wire = Wire {
             stream,
             until: Instant::now() + SETUP,
         };
-        let builder = Builder::new(HANDSHAKE.parse()?).prologue(purpose)?;
+        let builder = if let Some(key) = psk {
+            Builder::new("Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s".parse()?).psk(3, key)?
+        } else {
+            Builder::new(HANDSHAKE.parse()?)
+        };
+        let builder = builder.prologue(purpose)?;
         let builder = builder.local_private_key(private)?;
         let mut hs = if initiator {
             builder.build_initiator()?
@@ -335,6 +350,7 @@ pub mod extensions;
 pub mod focus;
 pub mod lab;
 pub mod project;
+pub mod signal;
 pub mod trust;
 #[cfg(any(windows, unix))]
 pub mod video;

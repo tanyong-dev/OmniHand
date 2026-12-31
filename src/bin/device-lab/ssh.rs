@@ -1,6 +1,6 @@
 //! The Mac launches the system OpenSSH client for a configured device.
 //! No server, passwords, keys or local shell in OmniHand.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::prelude::*;
 use std::{
     io::{self, Read, Write},
@@ -181,7 +181,30 @@ fn profile_args(ip: &str, profile: &str) -> Result<Vec<String>> {
     }
     Ok(args)
 }
-pub fn start(ip: &str, profile: &str) -> Result<()> {
+// On a verified move the route changes, but the SSH host pin must not.
+// Leave the user's profile, key files, port and any explicit HostKeyAlias intact.
+fn destination(config: &str, ip: &str, anchor: Option<&str>) -> Result<Vec<String>> {
+    let host = config
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "));
+    let mut options = vec![format!("-oHostname={ip}")];
+    if host != Some(ip) {
+        let original = anchor
+            .filter(|value| Some(*value) == host)
+            .context("SSH 别名与设备 IP 不一致，请检查 Mac 的 SSH 配置")?;
+        let saved: Ipv4Addr = original.parse()?;
+        ensure!(
+            saved.is_private() && ip.parse::<Ipv4Addr>()?.is_private(),
+            "SSH 地址无效"
+        );
+        if !config.lines().any(|line| line.starts_with("hostkeyalias ")) {
+            options.push(format!("-oHostKeyAlias={saved}"));
+        }
+    }
+    Ok(options)
+}
+
+pub fn start(ip: &str, profile: &str, anchor: Option<&str>) -> Result<()> {
     let args = profile_args(ip, profile)?;
     // Do not consume any terminal input queued after the initial JSON packet.
     let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -204,15 +227,9 @@ pub fn start(ip: &str, profile: &str) -> Result<()> {
         .stdin(std::process::Stdio::null())
         .output()?;
     let config = String::from_utf8_lossy(&resolved.stdout);
-    ensure!(
-        resolved.status.success()
-            && config
-                .lines()
-                .any(|l| l.strip_prefix("hostname ") == Some(ip)),
-        "SSH 别名与设备 IP 不一致，请检查 Mac 的 SSH 配置"
-    );
+    ensure!(resolved.status.success(), "无法读取 SSH 配置");
     let mut args = args;
-    args.push(format!("-oHostname={ip}"));
+    args.extend(destination(&config, ip, anchor)?);
     let mut client = Command::new("/usr/bin/ssh");
     client.args(&args).args(["-e", "none"]);
     match job {
@@ -263,6 +280,24 @@ pub fn start(ip: &str, profile: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_move_preserves_host_pin() {
+        let old = "192.168.1.8";
+        let new = "192.168.2.9";
+        let cfg = format!("hostname {old}\n");
+        assert!(destination(&cfg, new, None).is_err());
+        assert!(destination(&cfg, new, Some("192.168.1.9")).is_err());
+        assert_eq!(
+            destination(&cfg, new, Some(old)).unwrap(),
+            ["-oHostname=192.168.2.9", "-oHostKeyAlias=192.168.1.8"]
+        );
+        assert_eq!(
+            destination(&(cfg + "hostkeyalias laptop\n"), new, Some(old))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
     #[test]
     fn host_options_are_not_remote_input() {
         for alias in ["", "-oProxyCommand=x", "me@host", "a:b", "a b", "a\nb"] {

@@ -27,6 +27,7 @@ pub enum Operation {
     ManageApp,
     AppWindow,
     Desktop,
+    DesktopControl,
     #[cfg(all(test, unix))]
     TestPanel,
     Performance,
@@ -55,6 +56,7 @@ pub enum Event {
     Waiting(String),
     Status(String),
     Verify(Question),
+    SaveTrust(Sender<()>),
     Saved(PathBuf),
     RunState(String),
     Extension(String),
@@ -63,18 +65,29 @@ pub enum Event {
 
 pub struct Question {
     pub pairing: bool,
+    /// Set only after the one-time ID invitation has authenticated the new peer.
+    pub verified_invitation: bool,
     pub text: String,
     pub deadline: Instant,
-    reply: Sender<bool>,
+    reply: Sender<Option<Mode>>,
 }
 impl Question {
     pub fn answer(self, approved: bool) {
-        let _ = self.reply.send(approved && Instant::now() < self.deadline);
+        let _ = self
+            .reply
+            .send((approved && Instant::now() < self.deadline).then_some(Mode::Ask));
+    }
+    pub fn allow_and_remember(self) {
+        let _ = self
+            .reply
+            .send((Instant::now() < self.deadline).then_some(Mode::Full));
     }
 }
 
 #[derive(Default)]
 struct Control {
+    signal: Mutex<Option<signal::Host>>,
+    replacement: Mutex<Option<TcpListener>>,
     current_peer: Mutex<Option<[u8; 32]>>,
     trusted_peer: Mutex<Option<[u8; 32]>>,
     continuity: Mutex<Option<Continuation>>,
@@ -89,6 +102,7 @@ impl Control {
     }
     fn cancel(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.signal.lock().unwrap().take();
         if let Ok(socket) = self.connection.lock()
             && let Some(s) = socket.as_ref()
         {
@@ -103,6 +117,52 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn signal_details(&self) -> Option<(u32, Option<String>)> {
+        self.control
+            .signal
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(signal::Host::details)
+    }
+    pub fn refresh_password(&self) -> Result<()> {
+        self.control
+            .signal
+            .lock()
+            .unwrap()
+            .as_ref()
+            .context("请先开启跨网直连")?
+            .refresh()
+    }
+    pub fn signal_online(&self) -> bool {
+        self.control
+            .signal
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(signal::Host::online)
+    }
+    pub fn set_signal(
+        &self,
+        enabled: bool,
+        record: &std::path::Path,
+        endpoint: &str,
+    ) -> Result<()> {
+        let mut slot = self.control.signal.lock().unwrap();
+        if !enabled {
+            slot.take();
+            return Ok(());
+        }
+        self.control.check()?;
+        let addr = address(endpoint)?;
+        if slot.as_ref().is_some_and(|h| h.addr == addr) {
+            return Ok(());
+        }
+        slot.take();
+        *slot = Some(signal::Host::start(record, addr)?);
+        Ok(())
+    }
+
     pub fn start(value: &str, operation: Operation, record: PathBuf) -> Result<Self> {
         let addr = address(value)?;
         let listener =
@@ -119,6 +179,15 @@ impl Job {
         let current = self.control.current_peer.lock().unwrap();
         let identity = current.context("设备连接已结束")?;
         *self.control.trusted_peer.lock().unwrap() = Some(identity);
+        Ok(())
+    }
+    // Swap only the listening socket. Existing sessions, suspended tasks and
+    // the approval deadline belong to the worker and survive a DHCP change.
+    pub fn rebind(&self, value: &str) -> Result<()> {
+        self.control.check()?;
+        let listener = TcpListener::bind(address(value)?).context("换网后无法监听此端口")?;
+        listener.set_nonblocking(true)?;
+        *self.control.replacement.lock().unwrap() = Some(listener);
         Ok(())
     }
     pub fn interrupted(&self) -> bool {
@@ -148,6 +217,7 @@ impl Job {
         });
         let (tx, events) = mpsc::channel();
         let worker = Worker {
+            remember: AtomicBool::new(false),
             record,
             control: control.clone(),
             tx,
@@ -176,6 +246,7 @@ impl Drop for Job {
 }
 
 struct Worker {
+    remember: AtomicBool,
     record: PathBuf,
     control: Arc<Control>,
     tx: Sender<Event>,
@@ -186,11 +257,21 @@ impl Worker {
     }
 
     fn ask(&self, text: String, deadline: Instant, pairing: bool) -> Result<()> {
+        self.request_decision(text, deadline, pairing, false)
+    }
+    fn request_decision(
+        &self,
+        text: String,
+        deadline: Instant,
+        pairing: bool,
+        verified_invitation: bool,
+    ) -> Result<()> {
         self.control.check()?;
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(Event::Verify(Question {
                 pairing,
+                verified_invitation,
                 text,
                 deadline,
                 reply,
@@ -220,35 +301,66 @@ impl Worker {
                 }
             }
             match rx.recv_timeout(left.min(Duration::from_millis(100))) {
-                Ok(true) if Instant::now() < deadline => return self.control.check(),
+                Ok(Some(mode)) if Instant::now() < deadline => {
+                    self.control.check()?;
+                    self.remember.store(mode == Mode::Full, Ordering::Release);
+                    return Ok(());
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => bail!("已拒绝"),
             }
         }
     }
 
-    fn listen(&self, listener: TcpListener, operation: Operation) -> Result<()> {
+    fn listen(&self, mut listener: TcpListener, operation: Operation) -> Result<()> {
         loop {
             self.control.check()?;
             self.tx
                 .send(Event::Waiting(listener.local_addr()?.to_string()))
                 .map_err(|_| anyhow::anyhow!("界面已退出"))?;
+            let mut direct = None;
             let stream = accept_until(&listener, Duration::from_secs(86400), || {
+                direct = self
+                    .control
+                    .signal
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(signal::Host::take);
+                if direct.is_some() {
+                    return true;
+                }
+
                 self.control
                     .suspended
                     .lock()
                     .unwrap()
                     .take_if(|s| s.expired());
-                self.control.check().is_err()
-            })?;
-            let result = self.run(stream, operation.clone());
+                self.control.check().is_err() || self.control.replacement.lock().unwrap().is_some()
+            });
+            self.control.check()?;
+            if let Some(next) = self.control.replacement.lock().unwrap().take() {
+                listener = next;
+                continue;
+            }
+            self.remember.store(false, Ordering::Release);
+            let result = if let Some((peer, psk)) = direct {
+                let Operation::Workspace(mode) = operation else {
+                    bail!("仅设备会话可使用跨网连接")
+                };
+                self.workspace(peer, mode, true, psk)
+            } else {
+                self.run(stream?, operation.clone())
+            };
             self.control.current_peer.lock().unwrap().take();
             if let Ok(mut slot) = self.control.connection.lock() {
                 slot.take();
             }
             self.control.check()?;
             if let Err(e) = result {
-                if !self.record.try_exists()? {
+                // Declining or interrupting first pairing must not disable
+                // discovery for the next attempt. One-shot tools still exit.
+                if !matches!(operation, Operation::Workspace(_)) && !self.record.try_exists()? {
                     return Err(e);
                 }
                 self.status(&format!("{e:#}"));
@@ -257,6 +369,15 @@ impl Worker {
     }
 
     fn pair(&self, stream: TcpStream, scope: &[u8], notice: &str) -> Result<Session> {
+        self.pair_with_key(stream, scope, notice, None)
+    }
+    fn pair_with_key(
+        &self,
+        stream: TcpStream,
+        scope: &[u8],
+        notice: &str,
+        psk: Option<&[u8; 32]>,
+    ) -> Result<Session> {
         let peer = stream.peer_addr()?.ip();
         {
             let mut slot = self
@@ -281,17 +402,26 @@ impl Worker {
             lock.try_lock().context("请先完成首次配对")?;
             Some(lock)
         };
-        let s = Session::device(stream, false, scope, &self.record, |code, deadline| {
-            self.ask(
-                format!(
-                    "来自 {peer}    ·    核对全部 8 组校验码
+        let s =
+            Session::device_with_key(stream, false, scope, &self.record, psk, |code, deadline| {
+                if psk.is_some() {
+                    return self.request_decision(
+                        "设备 ID 连接 · 一次性随机密码已验证".into(),
+                        deadline,
+                        true,
+                        true,
+                    );
+                }
+                self.ask(
+                    format!(
+                        "来自 {peer}    ·    核对全部 8 组校验码
 {code}
 配对后记住此 Mac。{notice}"
-                ),
-                deadline,
-                true,
-            )
-        })?;
+                    ),
+                    deadline,
+                    true,
+                )
+            })?;
         self.control.check()?;
         if scope != hub::PURPOSE {
             self.status("设备身份已验证");
@@ -307,9 +437,10 @@ impl Worker {
             | Operation::RunWindow
             | Operation::ManageApp
             | Operation::FindApp
+            | Operation::DesktopControl
             | Operation::Desktop
             | Operation::AppWindow => bail!("请从设备连接启动项目"),
-            Operation::Workspace(mode) => self.workspace(stream, mode),
+            Operation::Workspace(mode) => self.workspace(stream, mode, false, None),
             Operation::Performance => {
                 let s = self.pair(
                     stream,

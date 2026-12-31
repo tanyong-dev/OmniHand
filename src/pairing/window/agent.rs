@@ -9,6 +9,13 @@ pub(in crate::pairing) trait Target {
     fn video_source(&self) -> Option<device_window::video::Source> {
         None
     }
+    fn desktop_event(&mut self, _: DesktopEvent) -> bool {
+        false
+    }
+    fn desktop_key(&mut self, _: DesktopKey) -> bool {
+        false
+    }
+    fn tick(&mut self) {}
     fn prepare_capture(&mut self) -> Result<()> {
         Ok(())
     }
@@ -74,9 +81,41 @@ impl Target for device_window::Window {
 }
 
 #[cfg(windows)]
-struct Desktop;
+struct Desktop(Option<device_window::DesktopMouse>);
 #[cfg(windows)]
 impl Target for Desktop {
+    fn tick(&mut self) {
+        if let Some(mouse) = &mut self.0 {
+            mouse.tick();
+        }
+    }
+    fn desktop_key(&mut self, key: DesktopKey) -> bool {
+        let Some(mouse) = &mut self.0 else {
+            return false;
+        };
+        match key {
+            DesktopKey::Text { text } => mouse.text(&text),
+            DesktopKey::Stroke { vk, mods } => mouse.stroke(vk, mods),
+        }
+        .is_ok()
+    }
+    fn desktop_event(&mut self, event: DesktopEvent) -> bool {
+        use device_window::DesktopAction as A;
+        let Some(mouse) = &mut self.0 else {
+            return false;
+        };
+        let action = match event.action {
+            MouseAction::Move => A::Move,
+            MouseAction::Click => A::Click,
+            MouseAction::Right => A::Right,
+            MouseAction::Wheel(n) => A::Wheel(n),
+            MouseAction::Begin => A::Begin,
+            MouseAction::Drag => A::Drag,
+            MouseAction::End => A::End,
+            MouseAction::Cancel => A::Cancel,
+        };
+        mouse.dispatch(event.x, event.y, action).is_ok()
+    }
     fn video_source(&self) -> Option<device_window::video::Source> {
         Some(device_window::video::Source::Desktop)
     }
@@ -108,15 +147,18 @@ impl Target for Desktop {
 pub(in crate::pairing) fn desktop(
     s: Session,
     stop: &std::sync::Arc<AtomicBool>,
+    control: bool,
     ready: impl FnOnce() + Send + 'static,
 ) -> Result<()> {
     #[cfg(windows)]
-    let pick = || {
+    let pick = move || {
         device_window::desktop_geometry()?;
-        Ok(Desktop)
+        Ok(Desktop(
+            control.then(device_window::DesktopMouse::new).transpose()?,
+        ))
     };
     #[cfg(all(test, unix))]
-    let pick = || Ok(tests::Panel::default());
+    let pick = move || Ok(tests::Panel::desktop(control));
     present(s, stop, false, pick, ready)
 }
 
@@ -479,7 +521,36 @@ fn serve(mut s: Session, t: &mut impl Target, click: bool, stop: &AtomicBool) ->
         let req = serde_json::from_slice(&s.recv()?)?;
         ensure!(!stop.load(Ordering::Acquire), "窗口分享已停止");
         s.until = until.min(Instant::now() + Duration::from_secs(25));
+        t.tick();
         match req {
+            Request::Keyboard(key) => {
+                let sent = key.valid()
+                    && !s.direct()
+                    && !stop.load(Ordering::Acquire)
+                    && t.desktop_key(key);
+                reply(
+                    &mut s,
+                    if sent {
+                        Response::Sent
+                    } else {
+                        Response::Refused
+                    },
+                )?;
+            }
+            Request::Pointer(event) => {
+                let sent = event.valid()
+                    && !s.direct()
+                    && !stop.load(Ordering::Acquire)
+                    && t.desktop_event(event);
+                reply(
+                    &mut s,
+                    if sent {
+                        Response::Sent
+                    } else {
+                        Response::Refused
+                    },
+                )?;
+            }
             Request::Video => {
                 #[cfg(windows)]
                 let response =
@@ -624,8 +695,38 @@ pub(in crate::pairing) mod tests {
         moved: Cell<i32>,
         replacements: u8,
         wide: bool,
+        control: bool,
+    }
+    #[cfg(unix)]
+    impl Panel {
+        pub(in crate::pairing) fn desktop(control: bool) -> Self {
+            Self {
+                control,
+                ..Default::default()
+            }
+        }
     }
     impl Target for Panel {
+        fn desktop_key(&mut self, key: DesktopKey) -> bool {
+            if !self.control {
+                return false;
+            }
+            let amount = match key {
+                DesktopKey::Text { text } if text == "中文🧪" => 3,
+                DesktopKey::Stroke { vk: 65, mods: 2 } => 5,
+                DesktopKey::Stroke { vk: 13, mods: 0 } => 7,
+                _ => return false,
+            };
+            self.color.set(self.color.get().wrapping_add(amount));
+            true
+        }
+        fn desktop_event(&mut self, _: DesktopEvent) -> bool {
+            if !self.control {
+                return false;
+            }
+            self.color.set(self.color.get().wrapping_add(1));
+            true
+        }
         fn prepare_capture(&mut self) -> Result<()> {
             if self.replacements > 0 {
                 self.replacements -= 1;

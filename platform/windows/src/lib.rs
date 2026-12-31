@@ -1,4 +1,4 @@
-//! Win32 adapter. Desktop capture is a distinct read-only source.
+//! Win32 adapter. Desktop pointer control requires its own host grant.
 #![cfg(windows)]
 use anyhow::{Result, ensure};
 mod follow;
@@ -35,7 +35,7 @@ fn ask(text: &str) -> bool {
     }
 }
 
-fn interactive() -> bool {
+pub fn interactive() -> bool {
     // Refuse secure desktops and sessions without access to the active desktop.
     unsafe {
         let mut info = null_mut();
@@ -340,6 +340,8 @@ impl Window {
         self.1
     }
 }
+mod desktop_mouse;
+pub use desktop_mouse::{DesktopAction, DesktopMouse};
 mod input;
 pub use input::Pointer;
 

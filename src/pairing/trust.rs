@@ -61,7 +61,7 @@ pub fn forget(path: &Path) -> Result<()> {
     }
 }
 
-fn load(path: &Path) -> Result<Option<[u8; 64]>> {
+pub(super) fn load(path: &Path) -> Result<Option<[u8; 64]>> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
@@ -88,7 +88,40 @@ fn load(path: &Path) -> Result<Option<[u8; 64]>> {
     })?))
 }
 
-fn save(path: &Path, bytes: &[u8]) -> Result<()> {
+fn fingerprint(value: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(value)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// Discovery hints only select a candidate. Session::device still verifies
+// the pinned identity and the host still enforces the current approval mode.
+#[cfg(unix)]
+pub fn discovery_hint(id: &str) -> Result<String> {
+    let record = load(&console_path(id)?)?.context("设备未配对")?;
+    Ok(fingerprint(&record[32..]))
+}
+
+#[cfg(any(windows, test))]
+pub fn discovery_tag(path: &Path, instance: &str, addr: SocketAddrV4) -> Result<String> {
+    use snow::{
+        params::DHChoice,
+        resolvers::{CryptoResolver, DefaultResolver},
+    };
+    let Some(record) = load(path)? else {
+        return Ok("new".into());
+    };
+    let mut host = DefaultResolver
+        .resolve_dh(&DHChoice::Curve25519)
+        .context("本机身份不可用")?;
+    host.set(&record[..32]);
+    let hint = fingerprint(host.pubkey());
+    Ok(fingerprint(format!("{hint}/{instance}/{addr}").as_bytes()))
+}
+
+pub(super) fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(windows)]
     let protected = device_window::protect_record(bytes, true)?;
     #[cfg(windows)]
@@ -114,6 +147,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 impl Session {
+    #[cfg(any(unix, test))]
     pub(super) fn device(
         stream: TcpStream,
         client: bool,
@@ -121,7 +155,21 @@ impl Session {
         path: &Path,
         approve: impl FnOnce(&str, Instant) -> Result<()>,
     ) -> Result<Self> {
+        Self::device_with_key(stream, client, purpose, path, None, approve)
+    }
+    pub(super) fn device_with_key(
+        stream: TcpStream,
+        client: bool,
+        purpose: &[u8],
+        path: &Path,
+        psk: Option<&[u8; 32]>,
+        approve: impl FnOnce(&str, Instant) -> Result<()>,
+    ) -> Result<Self> {
         let record = load(path)?;
+        ensure!(
+            psk.is_none() || record.is_none(),
+            "已有配对，不能用随机密码覆盖"
+        );
         let private = match &record {
             Some(r) => r[..32].to_vec(),
             None => Builder::new(HANDSHAKE.parse()?).generate_keypair()?.private,
@@ -129,7 +177,7 @@ impl Session {
         // A different prologue prevents either side silently dropping into the
         // one-shot CLI protocol or negotiating a higher-permission operation.
         let context = [b"device-lab/desktop/v1/".as_slice(), purpose].concat();
-        let (mut s, code) = Self::handshake(stream, client, &context, &private)?;
+        let (mut s, code) = Self::handshake_with_key(stream, client, &context, &private, psk)?;
         let Transport::Direct(_, noise) = &s.io else {
             unreachable!()
         };
@@ -138,10 +186,7 @@ impl Session {
             .context("缺少设备身份")?
             .try_into()?;
         if let Some(r) = record {
-            ensure!(
-                r[32..] == peer,
-                "对端身份已更改，拒绝连接。请在两端解除旧配对"
-            );
+            ensure!(r[32..] == peer, "对端身份已更改，拒绝连接。请核对设备地址");
             s.exchange(b"paired")?;
         } else {
             s.exchange(b"new")?;
@@ -168,4 +213,26 @@ impl Session {
         ensure!(self.recv()? == marker, "两端配对状态不一致，请解除旧配对");
         Ok(())
     }
+}
+
+// Never move a listener to a VPN or a different adapter just because it was
+// enumerated first. Ambiguous addresses require an explicit host selection.
+#[cfg(any(windows, test))]
+pub fn adapter_address(
+    adapter: &str,
+    old: SocketAddrV4,
+    addresses: &[(std::net::Ipv4Addr, String)],
+) -> Option<std::net::Ipv4Addr> {
+    if adapter.is_empty() || !old.ip().is_private() {
+        return None;
+    }
+    let mut choices = addresses
+        .iter()
+        .filter(|(ip, id)| ip.is_private() && id == adapter)
+        .map(|(ip, _)| *ip);
+    if choices.clone().any(|ip| ip == *old.ip()) {
+        return Some(*old.ip());
+    }
+    let next = choices.next()?;
+    choices.next().is_none().then_some(next)
 }

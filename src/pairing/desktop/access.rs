@@ -35,6 +35,7 @@ pub enum Action {
     ManageApp,
     AppWindow,
     Desktop,
+    DesktopControl,
 }
 impl Action {
     fn from_wire(raw: &[u8]) -> Option<Self> {
@@ -54,6 +55,7 @@ impl Action {
             Self::ManageApp,
             Self::AppWindow,
             Self::Desktop,
+            Self::DesktopControl,
         ]
         .into_iter()
         .find(|a| a.wire() == raw)
@@ -68,6 +70,7 @@ impl Action {
             Self::ManageApp => focus::MANAGE,
             Self::AppWindow => focus::WINDOW,
             Self::Desktop => window::DESKTOP,
+            Self::DesktopControl => window::DESKTOP_CONTROL,
             Self::Zip => bundle::SCOPE,
             Self::Logs | Self::Incident => logs::scope(self == Self::Incident).0,
         }
@@ -75,7 +78,12 @@ impl Action {
     pub fn row(self) -> usize {
         match self {
             Self::Performance => 0,
-            Self::View | Self::Click | Self::RunWindow | Self::AppWindow | Self::Desktop => 1,
+            Self::View
+            | Self::Click
+            | Self::RunWindow
+            | Self::AppWindow
+            | Self::Desktop
+            | Self::DesktopControl => 1,
             Self::FindApp | Self::ManageApp => 5,
             Self::Zip => 2,
             Self::Project => 4,
@@ -90,6 +98,7 @@ impl Action {
             Self::ManageApp => "打开或关闭应用",
             Self::AppWindow => "跟随并操作应用",
             Self::Desktop => "只读桌面",
+            Self::DesktopControl => "桌面控制",
             Self::Performance => "查看整机性能",
             Self::View => "查看选定窗口",
             Self::Click => "查看和操作选定窗口",
@@ -106,6 +115,7 @@ impl Action {
             Operation::ManageApp => self == Self::ManageApp,
             Operation::AppWindow => self == Self::AppWindow,
             Operation::Desktop => self == Self::Desktop,
+            Operation::DesktopControl => self == Self::DesktopControl,
             Operation::Performance => self == Self::Performance,
             Operation::Receive { .. } => self == Self::Zip,
             Operation::Logs { events, .. } => {
@@ -190,16 +200,28 @@ impl Drop for Suspended {
     }
 }
 impl Worker {
-    pub(super) fn workspace(&self, stream: TcpStream, mode: Mode) -> Result<()> {
+    pub(super) fn workspace(
+        &self,
+        stream: TcpStream,
+        mode: Mode,
+        p2p: bool,
+        psk: Option<[u8; 32]>,
+    ) -> Result<()> {
         let paired = self.record.try_exists()?;
-        let peer = stream.peer_addr()?.ip();
-        let mut session = self.pair(
+        ensure!(!p2p || paired != psk.is_some(), "设备配对状态已更改");
+        let peer = if p2p {
+            "P2P 直连".to_owned()
+        } else {
+            stream.peer_addr()?.ip().to_string()
+        };
+        let mut session = self.pair_with_key(
             stream,
             hub::PURPOSE,
             &format!(
-                "{}。Mac 可按名称查找、打开和关闭应用、查看整个桌面和窗口列表、截图和操作应用，也可调试性能、文件、测试包并管理本机批准的扩展，含已配置的 SSH。同一调试断线 10 分钟内可恢复，暂停共享即结束。",
+                "{}。Mac 可按名称查找、打开和关闭应用、查看桌面和窗口列表、操作应用，勾选桌面控制后可操作整屏，也可调试性能、文件、测试包并管理本机批准的扩展，含已配置的 SSH。同一调试断线 10 分钟内可恢复，暂停共享即结束。",
                 mode.name()
             ),
+            psk.as_ref(),
         )?;
         let request = session.recv()?;
         let (verb, id) = match request.iter().position(|b| *b == b':').map(|n| {
@@ -221,6 +243,7 @@ impl Worker {
             b"resume-ssh" => (true, true),
             _ => bail!("连接请求无效"),
         };
+        ensure!(!p2p || !ssh, "P2P 直连不支持 SSH");
         let Transport::Direct(_, state) = &session.io else {
             bail!("无设备身份")
         };
@@ -270,7 +293,7 @@ impl Worker {
                 "断开后重新审批。"
             };
             let notice = format!(
-                "已配对的 Mac   ·   {peer} 请求调试\n{extra}可查看桌面、操作应用、监控、收包、读日志并管理本机批准的扩展。{renewal}\n始终允许将启用完全授权，含已配置的 SSH，重开应用自动共享。"
+                "已配对的 Mac   ·   {peer} 请求调试\n{extra}可查看桌面、操作应用、监控、收包、读日志和管理扩展。勾选桌面控制后可操作整屏。{renewal}\n始终允许将启用完全授权，含已配置的 SSH，重开应用自动共享。"
             );
             if let Err(e) = self.ask(notice, Instant::now() + VERIFY, false) {
                 let _ = session.send(b"denied");
@@ -279,6 +302,20 @@ impl Worker {
         }
         self.control.check()?;
         *self.control.current_peer.lock().unwrap() = Some(identity);
+        // Return the host's saved decision on this very connection. A dropped
+        // dialog, cancelled pairing or failed save must never imply full access.
+        let mut mode = mode;
+        if mode == Mode::Ask && self.remember.swap(false, Ordering::AcqRel) {
+            let (ack, saved) = mpsc::channel();
+            self.tx
+                .send(Event::SaveTrust(ack))
+                .map_err(|_| anyhow::anyhow!("界面已退出"))?;
+            saved.recv_timeout(SETUP).context("保存信任超时")?;
+            self.control.check()?;
+            if *self.control.trusted_peer.lock().unwrap() == Some(identity) {
+                mode = Mode::Full;
+            }
+        }
         if ssh {
             session.send(if mode == Mode::Ask {
                 b"ask-ssh"
@@ -462,7 +499,8 @@ fn feature(
         Operation::Project { folder } => runs.handle(lane.accept()?, &folder, tx),
         Operation::FindApp => targets.find(lane.accept()?),
         Operation::ManageApp => targets.manage(lane.accept()?, &stop, tx),
-        Operation::Desktop => window::agent::desktop(lane.accept()?, &stop, notify),
+        Operation::Desktop => window::agent::desktop(lane.accept()?, &stop, false, notify),
+        Operation::DesktopControl => window::agent::desktop(lane.accept()?, &stop, true, notify),
         Operation::AppWindow => targets.open(lane.accept()?, &stop, tx, notify),
         Operation::RunWindow => runs.window(lane.accept()?, &stop, notify),
         #[cfg(all(test, unix))]

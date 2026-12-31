@@ -15,12 +15,21 @@ final class Runner {
     private var input: FileHandle?
     let group = DispatchGroup()
 
-    func start(_ args: [String], video: (([String]) -> () -> Void)? = nil, line: @escaping (Bool, [String]) -> Void,
+    func start(_ args: [String], password: String? = nil, video: (([String]) -> () -> Void)? = nil, line: @escaping (Bool, [String]) -> Void,
                end: @escaping (Int32) -> Void) throws {
-        var master: Int32 = -1, slave: Int32 = -1
-        guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LabError("无法创建确认终端") }
-        input = FileHandle(fileDescriptor: master, closeOnDealloc: true)
-        let terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+        let terminal: FileHandle
+        if let password {
+            // A private pipe keeps the one-time password out of argv, terminal echo and logs.
+            let pipe = Pipe()
+            terminal = pipe.fileHandleForReading
+            input = pipe.fileHandleForWriting
+            try input?.write(contentsOf: Data((password + "\n").utf8))
+        } else {
+            var master: Int32 = -1, slave: Int32 = -1
+            guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LabError("无法创建确认终端") }
+            input = FileHandle(fileDescriptor: master, closeOnDealloc: true)
+            terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+        }
         defer { try? terminal.close() }
         task.executableURL = Self.executable
         task.arguments = args
@@ -55,6 +64,14 @@ final class Runner {
         group.notify(queue: .main) { [self] in
             try? input?.close()
             end(task.terminationStatus)
+        }
+    }
+
+    private let writer = DispatchQueue(label: "OmniHand.desktop.pipe")
+    func sendDesktop(_ line: String) {
+        guard let input, task.isRunning else { return }
+        writer.async {
+            try? input.write(contentsOf: Data((line+"\n").utf8))
         }
     }
 

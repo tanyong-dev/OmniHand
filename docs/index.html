@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#080f20">
   <title>OmniHand · Remote control for people and AI</title>
-  <meta name="description" content="Control a Windows PC from your Mac. Live video, app input, SSH, file transfers and MCP for AI agents in one console.">
+  <meta name="description" content="Control a Mac or Windows PC from either device. Live video, app input, SSH, file transfers and MCP for AI agents in one console.">
   <link rel="icon" href="assets/mark.svg">
   <link rel="stylesheet" href="assets/site.css">
-  <script defer src="assets/site.js"></script>
+  <script defer src="assets/site.js?v=0.21.0"></script>
 </head>
 <body>
   <header>
@@ -26,37 +26,37 @@
     <section class="hero">
       <div class="wrap">
         <div class="copy">
-          <a class="version" href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">v0.16.0 <span data-i="preview">Developer preview</span> ↗</a>
+          <a class="version" href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.21.0">v0.21.0 <span data-i="preview">Stable release</span> ↗</a>
           <h1>OmniHand</h1>
           <h2 data-i="headline">Remote control for people and AI.</h2>
-          <p data-i="summary">Operate a Windows PC from your Mac over a local network. Watch live video, control an app or give your agent a task via MCP.</p>
+          <p data-i="summary">Control a Mac from Windows or a PC from your Mac. Screen and input travel directly between devices. Pair Windows separately for MCP tools.</p>
           <div class="actions">
-            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/OmniHand-0.16.0-Mac-arm64.zip">
+            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.21.0/OmniHand-0.21.0-Mac-arm64.zip">
               <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V5h18v13M1 19h22M12 8v7m-3-3 3 3 3-3"/></svg>
               <span>macOS<small>14+ · Apple Silicon</small></span>
             </a>
-            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/OmniHand-0.16.0-Windows-x64.zip">
+            <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.21.0/OmniHand-0.21.0-Windows-x64.zip">
               <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h20v14H2zM8 21h8m-4-4v4M12 6v8m-3-3 3 3 3-3"/></svg>
               <span>Windows<small>x64 · ZIP</small></span>
             </a>
           </div>
-          <div class="notes"><span data-i="notice">Chinese UI · Mac not notarized · Windows unsigned</span> · <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.16.0/SHA256SUMS">SHA256</a></div>
+          <div class="notes"><span data-i="notice">Chinese UI · Mac not notarized · Windows unsigned</span> · <a href="https://github.com/tanyong-dev/OmniHand/releases/download/v0.21.0/SHA256SUMS">SHA256</a></div>
         </div>
         <img class="art" src="assets/control.svg" width="560" height="470" alt="">
       </div>
     </section>
     <section id="start" class="wrap body">
-      <div><small>01 / LAN</small><h2 data-i="pair">Pair your devices</h2></div>
+      <div><small>01 / ID</small><h2 data-i="pair">Connect by ID</h2></div>
       <ol>
-        <li><b>Windows</b><p data-i="host">Unzip and run device-desk.exe. Select your LAN address, keep approval mode and click 开启共享 (Start sharing).</p></li>
-        <li><b>macOS</b><p data-i="mac">Unzip and open OmniHand.app. Add the Windows address, click 连接设备 (Connect) and compare all eight groups of the pairing code before confirming on both devices.</p></li>
-        <li><b data-i="first">Choose a window</b><p data-i="window">Open 窗口 to watch live. Use 截图操作 for mouse and keyboard actions on a fresh app capture. The full desktop is view-only.</p></li>
+        <li><b>Windows</b><p data-i="host">Unzip and open device-desk.exe. Desktop access starts automatically unless you have paused it.</p></li>
+        <li><b>macOS</b><p data-i="mac">Open OmniHand.app. To receive remote control on Mac, grant Screen Recording and Accessibility permissions.</p></li>
+        <li><b data-i="first">Connect from either device</b><p data-i="window">Choose 通过 ID 连接 and enter the other device’s nine-digit ID and password. A valid password grants control immediately. To block reconnection, pause access or change the password.</p></li>
       </ol>
     </section>
     <section class="wrap body" id="mcp">
       <div><small>02 / MCP</small><h2 data-i="agent">Invite your agent</h2></div>
       <div>
-        <p data-i="instruction">Click 复制 MCP 配置 on the Mac and paste the settings into your stdio MCP client. Keep the console open. Try a read-only request:</p>
+        <p data-i="instruction">Pair Windows for debugging under 调试配置. On your Mac, click 复制 MCP 配置 and paste the settings into your stdio MCP client. Try a read-only request.</p>
         <blockquote data-i="prompt">“Check the GPU load on my test PC and show me the latest shared log lines.”</blockquote>
         <a href="https://github.com/tanyong-dev/OmniHand/blob/main/docs/mcp.md" data-i="guide" id="manual">MCP field guide ↗</a>
       </div>
@@ -65,7 +65,7 @@
       <div><small>03 / NEXT</small><h2 data-i="road">Roadmap</h2></div>
       <div>
         <h3 data-i="goal">One install per device.</h3>
-        <p data-i="next">Next: direct mouse and keyboard control on live video, explicit handoff between you and your agent, internet connections and Windows-to-Mac control.</p>
+        <p data-i="next">We are working on handoff between people and AI, more reliable connections across networks and integrated file transfers.</p>
         <a id="plan" href="https://github.com/tanyong-dev/OmniHand/blob/main/ROADMAP.md" data-i="plan">Explore milestones ↗</a>
       </div>
     </section>

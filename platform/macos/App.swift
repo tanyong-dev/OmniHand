@@ -5,6 +5,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     let bridge = ConsoleBridge()
     func applicationDidFinishLaunching(_ notification: Notification) {
         inventory.local.channel.start(inventory.local)
+        inventory.discover()
         inventory.restoreConnections()
         do { try bridge.start(inventory) } catch { inventory.bridgeFailed = true }
         NSApp.activate(ignoringOtherApps: true)

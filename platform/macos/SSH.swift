@@ -70,7 +70,7 @@ struct OutputTail {
         packet.append(10)
         let output = Pipe(), errors = Pipe()
         process.executableURL = Runner.executable
-        process.arguments = ["ssh-worker",device.ip,alias]
+        process.arguments = ["ssh-worker",device.ip,alias] + (device.sshAnchor.map { [$0] } ?? [])
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
@@ -162,6 +162,7 @@ struct OutputTail {
 extension Peer {
     func sshCall(_ op:String, _ value:String) throws -> [String:Any] {
         guard link.ready,!legacy,!local else { throw LabError("请先连接设备") }
+        guard !link.p2p else { throw LabError("P2P 连接不提供 SSH，请通过局域网直连") }
         guard device.sshConfigured else { throw LabError("请在编辑设备中设置 SSH 别名") }
         return try ssh.call(op,device:device,value:value)
     }

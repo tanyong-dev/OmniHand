@@ -4,11 +4,13 @@
 
 **One install per device.** People should be able to work directly on a live screen. Agents should get tools for windows, commands, files and logs. When control changes hands, both sides should know where the task stopped.
 
-Today a Mac connects to Windows over a trusted LAN. Live video and the full desktop are view-only. Input requires a fresh app screenshot. SSH and SFTP use existing system configuration. The milestones below describe priorities, not release dates.
+Mac and Windows support remote desktop control in both directions. A Mac can also pair with Windows for debugging on a trusted LAN. Live app previews accept mouse actions. The console checks each action against a fresh screenshot. The Windows host can enable desktop mouse and keyboard input for the Mac console. Replay stays read-only. SSH and SFTP use existing system configuration. The milestones below describe priorities, not release dates.
 
 ## 01 · Work directly on live video
 
-- [ ] Move, click, hold, drag, scroll, type continuously and send keyboard shortcuts in the video view without taking screenshots for each action.
+- [x] Click, double-click, right-click, scroll and send a drag on release in the live app preview.
+- [x] Stream desktop pointer movement, continuous drags, typing and shortcuts without taking screenshots for each action.
+- [ ] Hold a modifier across mouse gestures.
 - [ ] Map input across mixed display scales, multiple monitors and window resizes. Ask the host before going from watching to controlling an app or the desktop.
 - [ ] Keep verified screenshot actions for agents. Stop on stale frames, focus loss or target changes. Replay stays read-only.
 
@@ -23,7 +25,7 @@ Today a Mac connects to Windows over a trusted LAN. Live video and the full desk
 
 ## 03 · Connect across networks
 
-- [ ] Reach a paired device over the internet. Prefer a direct link and fall back to an end-to-end encrypted relay. Keep LAN operation independent of external services.
+- [ ] Verify direct connections between paired devices on separate networks using signaling and STUN only. Keep LAN operation independent of external services.
 - [ ] Show connection type, latency and interruptions. Adapt video quality to the link and recheck device identity and permissions on reconnect.
 - [ ] Enforce the same access rules for people and agents. Pausing sharing or removing trust on the host must stop access over either route.
 
@@ -31,7 +33,7 @@ Today a Mac connects to Windows over a trusted LAN. Live video and the full desk
 
 ## 04 · Let either device take the lead
 
-- [ ] Add Windows → Mac first. Each device can initiate or receive a connection; control in the reverse direction needs its own approval.
+- [x] Let either device initiate a desktop connection using the other device’s ID and password.
 - [ ] Integrate file browsing, transfers, clipboard and terminal access with separate permissions. Keep existing SSH profiles optional so basic tasks need no extra client or manually configured service.
 - [ ] Ship installable builds and localized interfaces. Manual control should require neither a compiler nor an AI client.
 

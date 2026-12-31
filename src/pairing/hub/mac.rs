@@ -23,7 +23,17 @@ pub(in crate::pairing) fn put(s: &mut UnixStream, data: &[u8], until: Instant) -
     Ok(())
 }
 pub(in crate::pairing) fn get(s: &mut UnixStream, until: Instant) -> Result<Vec<u8>> {
-    s.set_read_timeout(Some(until.saturating_duration_since(Instant::now())))?;
+    let remaining = until.saturating_duration_since(Instant::now());
+    ensure!(!remaining.is_zero(), "本机消息超时");
+    if let Err(e) = s.set_read_timeout(Some(remaining)) {
+        // On Darwin a short-lived channel may close after writing a complete
+        // reply. SO_RCVTIMEO then fails with EINVAL even with unread frames.
+        // Drain only already-buffered data, never wait or resend the request.
+        if e.kind() != io::ErrorKind::InvalidInput || s.peer_addr().is_ok() {
+            return Err(e.into());
+        }
+        s.set_nonblocking(true)?;
+    }
     let mut n = [0; 2];
     s.read_exact(&mut n).context("设备连接已结束")?;
     let len = u16::from_be_bytes(n) as usize;
@@ -133,10 +143,27 @@ fn forward(
     });
     Ok(())
 }
+// The console displays only the first line of the CLI error. Classify the
+// initial TCP connection here, before any pairing or approval takes place.
+fn connect_error(addr: SocketAddrV4, error: io::Error) -> anyhow::Error {
+    use io::ErrorKind::*;
+    let detail = match error.kind() {
+        TimedOut => "连接超时，请检查路由和 Windows「局域网」规则。跨网段时需允许此 Mac 的 IP",
+        ConnectionRefused => "连接被拒绝，请在 Windows 端开启共享",
+        NetworkUnreachable | HostUnreachable | NetworkDown => {
+            "网络不可达，请检查设备地址和两端之间的路由"
+        }
+        PermissionDenied => "连接受限，请检查本机网络访问权限",
+        _ => return error.into(),
+    };
+    anyhow::Error::new(error).context(format!("{addr} {detail}"))
+}
+
 pub fn broker(
     value: &str,
     id: &str,
     resume: bool,
+    use_signal: bool,
     ssh: bool,
     continuity: Option<&str>,
 ) -> Result<()> {
@@ -144,10 +171,74 @@ pub fn broker(
     let token = path(id)?;
     let record = trust::selected().context("缺少设备记录")?;
     ensure!(!resume || record.is_file(), "请手动连接设备");
-    let socket = TcpStream::connect_timeout(&address(value)?.into(), SETUP)?;
-    let mut s = Session::device(socket, true, PURPOSE, record, |code, deadline| {
-        prompt(code, deadline, "核对设备身份。")
-    })?;
+    let addr = address(value)?;
+    let mut ssh = ssh;
+    let mut target = addr;
+    let coordinate = use_signal && record.is_file();
+    let local_timeout = if coordinate {
+        Duration::from_millis(1600)
+    } else {
+        SETUP
+    };
+    let direct = TcpStream::connect_timeout(&addr.into(), local_timeout)
+        .map_err(|error| connect_error(addr, error))
+        .and_then(|socket| {
+            Session::device(socket, true, PURPOSE, record, |code, deadline| {
+                prompt(code, deadline, "核对设备身份。")
+            })
+        });
+    let s = match direct {
+        Ok(session) => session,
+        Err(_) if coordinate && record.is_file() => {
+            eprintln!("正在协调直连");
+            let (socket, candidate) = signal::dial(record, addr)?;
+            let session = Session::device(socket, true, PURPOSE, record, |_, _| {
+                bail!("跨网直连需要已有配对")
+            })?;
+            match candidate {
+                Some(new) => {
+                    target = new;
+                    eprintln!("跨网地址 {new}");
+                }
+                None => {
+                    ssh = false;
+                    eprintln!("P2P 直连");
+                }
+            }
+            session
+        }
+        Err(error) => return Err(error),
+    };
+    run_workspace(s, token, target, resume, ssh, continuity)
+}
+
+pub fn join_by_id(number: &str, id: &str, continuity: &str) -> Result<()> {
+    let record = trust::selected().context("缺少设备记录")?;
+    let token = path(id)?;
+    ensure!(
+        number.len() == 9
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && window::valid(continuity),
+        "设备 ID 或会话无效"
+    );
+    let mut password = String::new();
+    io::stdin().lock().take(32).read_line(&mut password)?;
+    eprintln!("正在协调直连");
+    let (session, addr) = signal::join(record, number.parse()?, password.trim())?;
+    eprintln!("跨网地址 {addr}");
+    eprintln!("P2P 直连");
+    run_workspace(session, token, addr, false, false, Some(continuity))
+}
+
+fn run_workspace(
+    mut s: Session,
+    token: PathBuf,
+    addr: SocketAddrV4,
+    resume: bool,
+    ssh: bool,
+    continuity: Option<&str>,
+) -> Result<()> {
+    let value = addr.to_string();
     let verb: &[u8] = match (resume, ssh) {
         (false, false) => b"connect",
         (true, false) => b"resume",
@@ -210,7 +301,7 @@ pub fn broker(
         match listener.accept() {
             Ok((local, _)) => {
                 next = next.checked_add(1).context("请重新连接")?;
-                let _ = forward(local, value, next, link.clone(), clients.clone());
+                let _ = forward(local, &value, next, link.clone(), clients.clone());
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(40))
@@ -219,4 +310,43 @@ pub fn broker(
         }
     }
     bail!("设备已断开")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_lived_channel_delivers_buffered_frames_after_close() {
+        let (mut client, mut broker) = UnixStream::pair().unwrap();
+        let until = Instant::now() + SETUP;
+        for data in [b"size".as_slice(), b"windows"] {
+            put(&mut broker, data, until).unwrap();
+        }
+        broker.shutdown(Shutdown::Both).unwrap();
+        drop(broker);
+        assert_eq!(get(&mut client, until).unwrap(), b"size");
+        assert_eq!(get(&mut client, until).unwrap(), b"windows");
+        assert!(get(&mut client, until).is_err());
+    }
+
+    #[test]
+    fn tcp_errors_include_endpoint_and_keep_the_io_cause() {
+        use io::ErrorKind::*;
+        let addr = address("127.0.0.1:47321").unwrap();
+        for (kind, reason) in [
+            (TimedOut, "连接超时"),
+            (ConnectionRefused, "连接被拒绝"),
+            (HostUnreachable, "网络不可达"),
+            (NetworkUnreachable, "网络不可达"),
+            (NetworkDown, "网络不可达"),
+            (PermissionDenied, "连接受限"),
+        ] {
+            let error = connect_error(addr, kind.into());
+            assert!(error.to_string().starts_with(&format!("{addr} {reason}")));
+            assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), kind);
+        }
+        let other = connect_error(addr, io::Error::other("original diagnostic"));
+        assert_eq!(other.to_string(), "original diagnostic");
+    }
 }

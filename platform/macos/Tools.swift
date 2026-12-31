@@ -54,14 +54,10 @@ struct Connection: View {
                         }
                     })).disabled(channel.archive == nil && (win.phase != .active || win.click))
                 }
-                HStack {
-                    Text(peer.legacy ? "临时连接" : peer.link.ready ? "设备已连接" : "首次使用请在 Windows 开启共享")
-                    Spacer()
+                if !peer.link.ready {
+                DisclosureGroup("高级连接设置") {
                     Text(peer.address(channel.feature)).font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                if !peer.link.ready {
-                DisclosureGroup("使用旧版命令行设备端") {
                     Toggle("临时连接，每次核对校验码", isOn: $peer.legacy).disabled(peer.busy)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -138,6 +134,8 @@ struct RemoteWindows: Decodable {
         var size=CGSize.zero
         var bytes:Int {video?.count ?? jpeg.count}
     }
+    // A restarted stream can retain old frames for replay. Wait for its own first image.
+    private(set) var liveFrameStream: UUID?
     private(set) var picture:CGImage?
     private(set) var codec=""
     private let seekQueue=DispatchQueue(label:"DeviceLab.seek",qos:.userInitiated)
@@ -194,6 +192,7 @@ struct RemoteWindows: Decodable {
         return v
     }
     private(set) var error = ""
+    func dismissError(){error=""}
     private var bytes = 0
     private var count = 0
     private var start = Date()
@@ -280,6 +279,7 @@ struct RemoteWindows: Decodable {
     }
     var visible: Bool { runner != nil || !frames.isEmpty }
     func add(_ frame: Frame) {
+        if runner != nil && liveFrameStream == nil { liveFrameStream = UUID() }
         frames.append(frame)
         total += frame.bytes
         count += 1; bytes += frame.bytes
@@ -358,7 +358,12 @@ struct RemoteWindows: Decodable {
             try job.start(["preview-feed",id,String(edge)],line:{ [weak self,weak peer,weak job] status,lines in
                 guard let self, let job, let peer, self.runner === job,
                       channel.session == id, channel.phase == .active, let line=lines.last else { return }
-                if status { self.error = String(line.prefix(128)); return }
+                if status {
+                    if let reason = lines.first(where: { $0.hasPrefix("Error: ") }) {
+                        self.error = String(reason.dropFirst(7).prefix(160))
+                    }
+                    return
+                }
                 guard let jpeg=Data(base64Encoded:line), jpeg.count < 6*1024*1024 else { return }
                 let metrics=peer.channels[Feature.performance.id]
                 let logs=peer.channels[Feature.logs.id]
@@ -369,18 +374,30 @@ struct RemoteWindows: Decodable {
                     log:logs.phase == .active ? logs.logs.last.map{String($0.prefix(180))} : nil))
             },end:{[weak self,weak job] _ in
                 guard let self,let job,self.runner === job else { return }
-                self.pause()
-                if self.error.isEmpty { self.error="预览已结束" }
+                self.previewEnded(desktop:channel.desktop)
             })
         } catch { runner=nil; self.error=error.localizedDescription }
     }
+    func previewEnded(desktop: Bool) {
+        // Seeking the last H.264 frame clears playback errors. Preserve the
+        // actual streaming failure across that seek.
+        let reason = error
+        pause()
+        if !reason.isEmpty && !reason.contains("预览不可用") {
+            error = reason
+        } else {
+            error = desktop ? "预览中断，请确认 Windows 已解锁再返回实时"
+                            : "预览中断，请解锁 Windows 并将应用置于前台，再返回实时"
+        }
+    }
     func pause() {
         let old=runner
-        runner=nil
+        runner=nil; liveFrameStream=nil
         old?.stop(graceful:false)
         position=frames.indices.last
     }
     private func resetStream() {
+        liveFrameStream=nil
         let old=runner;runner=nil;old?.stop(graceful:false)
         position=nil;error="";seekID=UUID();seeking=false;timing=""
         start=Date();rate="";measuredFPS=nil;count=0;bytes=0
@@ -399,8 +416,7 @@ private struct WindowPicker: View {
     @State private var fetching=false
     @State private var filter=""
     @State private var issue=""
-    @State private var label=""
-    @State private var selected=""
+    @State private var showing=false
     private func refresh(_ item: RemoteWindow?=nil) {
         guard peer.link.ready, !fetching else { return }
         let token=peer.link.token, addr=peer.address(.performance)
@@ -422,34 +438,56 @@ private struct WindowPicker: View {
                         struct Picked:Decodable {let appId:String}
                         let id=try JSONDecoder().decode(Picked.self,from:data).appId
                         guard id.count==24,id.allSatisfy({$0.isHexDigit}) else {throw LabError("窗口已变更")}
-                        selected="app:"+id; label=item.label
-                        select(selected,label)
+                        showing=false
+                        select("app:"+id,item.label)
                     } else {menu=try JSONDecoder().decode(RemoteWindows.self,from:data)}
                 } catch { issue=error.localizedDescription; menu=nil }
             }
         }
     }
+    private var title: String {
+        if channel.desktop {return "整个桌面"}
+        if let target=channel.selectedWindow, target.id==channel.runID {return target.title}
+        return channel.runID == nil ? "选择画面" : "应用窗口"
+    }
     var body: some View {
-        VStack(alignment:.leading,spacing:6) {
-            HStack {
-                Menu {
-                    Button("整个桌面 · 只读",systemImage:"display") {select("desktop","整个桌面")}
-                    Divider()
-                    ForEach((menu?.windows ?? []).filter { filter.isEmpty || $0.label.localizedCaseInsensitiveContains(filter) || $0.exe.localizedCaseInsensitiveContains(filter) }) { item in
-                        Button {refresh(item)} label:{
-                            Text(verbatim:(item.foreground ? "● " : "") + item.label + "  ·  " + item.exe + "  #"+String(item.pid))
+        Button {
+            filter=""; menu=nil; showing=true; refresh()
+        } label: {
+            HStack(spacing:7) {
+                Image(systemName:channel.desktop ? "display" : "macwindow")
+                Text(verbatim:title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Image(systemName:"chevron.down").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.plain).disabled(channel.pending || channel.locked)
+        .popover(isPresented:$showing,arrowEdge:.bottom) {
+            VStack(alignment:.leading,spacing:10) {
+                Button("整个桌面",systemImage:"display") {
+                    showing=false;select("desktop-control","整个桌面")
+                }
+                Divider()
+                HStack {
+                    TextField("搜索窗口或进程",text:$filter).textFieldStyle(.roundedBorder)
+                    if fetching {ProgressView().controlSize(.small)}
+                    Button {refresh()} label:{Image(systemName:"arrow.clockwise")}.disabled(fetching)
+                }
+                if !issue.isEmpty {Text(issue).font(.caption).foregroundStyle(.orange)}
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:4) {
+                        ForEach((menu?.windows ?? []).filter { filter.isEmpty || $0.label.localizedCaseInsensitiveContains(filter) || $0.exe.localizedCaseInsensitiveContains(filter) }) { item in
+                            Button { refresh(item) } label: {
+                                HStack {
+                                    Image(systemName:"macwindow").foregroundStyle(item.foreground ? Color.accentColor : .secondary)
+                                    Text(verbatim:item.label).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text("#"+String(item.pid)).font(.caption).foregroundStyle(.secondary)
+                                }.padding(.vertical,5).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(item.exe).disabled(fetching)
                         }
                     }
-                    if let menu,menu.count > menu.windows.count {Text("显示前 "+String(menu.windows.count)+" 个窗口")}
-                } label:{
-                    Text(verbatim:channel.runID=="desktop" ? "整个桌面 · 只读" : channel.runID==selected ? label : "选择应用或桌面")
-                        .lineLimit(1).truncationMode(.middle)
-                }.disabled(fetching || channel.pending)
-                TextField("筛选应用",text:$filter).frame(maxWidth:150)
-                Button { refresh() } label:{Image(systemName:"arrow.clockwise")}.disabled(fetching).help("刷新窗口列表")
-            }
-            if !issue.isEmpty {Text(issue + " · 请刷新").font(.caption).foregroundStyle(.orange)}
-        }.onAppear {refresh()}.id(peer.link.token)
+                }.frame(height:220)
+            }.padding(14).frame(width:350)
+        }
     }
 }
 
@@ -461,6 +499,7 @@ struct WindowView: View {
     @State private var autoPreview: String?
     private func select(_ target:String,_ label:String) {
         guard channel.accepts(target) else{return}
+        channel.selectedWindow=(target,label)
         channel.shot=nil
         if channel.phase == .active && channel.runID==target {
             live.play(peer,edge:edge,fps:fps);return
@@ -470,18 +509,33 @@ struct WindowView: View {
     }
     @ViewBuilder private var preview: some View {
         if let frame=live.current,let image=live.image {
-            Image(nsImage:image).resizable().scaledToFit().frame(maxWidth:.infinity).frame(height:355)
+            let target = PreviewTarget(channel)
+            Image(nsImage:image).resizable().scaledToFit()
+                .overlay {
+                    // Keep the hit area inside the fitted image, excluding the letterbox.
+                    if let target {
+                        if channel.desktopControl {
+                            DesktopInput(channel:channel,target:target,time:frame.time)
+                        } else {
+                            PreviewInput(channel: channel, target: target, image: image, time: frame.time)
+                        }
+                    }
+                }
+                .frame(maxWidth:.infinity).frame(height:canvasHeight)
                 .background(.black,in:RoundedRectangle(cornerRadius:8))
-            HStack {
-                Text(live.codec).help(live.timing)
-                Text(frame.time,style:.time)
-                Text(live.runner==nil ? "回看" : live.rate)
-                Spacer()
-                Text("CPU "+percent(frame.cpu))
-                Text("GPU "+percent(frame.gpu))
-                Button("保存此帧"){if let data=live.jpeg {save(data,name:"preview.jpg",type:.jpeg,channel:channel)}}.disabled(live.seeking)
-            }.monospacedDigit().font(.caption)
-            if let line=frame.log {Text(verbatim:line).lineLimit(1).font(.caption.monospaced()).textSelection(.enabled)}
+                .overlay { if channel.pending { previewProgress } }
+            if stats {
+                HStack {
+                    Text(live.codec).help(live.timing)
+                    Text(frame.time,style:.time)
+                    if live.runner != nil { Text(live.rate).lineLimit(1) }
+                    Spacer()
+                    Text("CPU "+percent(frame.cpu))
+                    Text("GPU "+percent(frame.gpu))
+                    Text(String(format:"缓存 %.1f 秒",live.duration))
+                }.monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                if let line=frame.log {Text(verbatim:line).lineLimit(1).font(.caption.monospaced()).textSelection(.enabled)}
+            }
             if live.runner==nil && live.frames.count>1 {
                 HStack {
                     Button(live.playing ? "暂停" : "播放"){live.togglePlayback()}
@@ -492,7 +546,17 @@ struct WindowView: View {
                     Text(String(format:"−%.3f 秒",live.frames.last!.time.timeIntervalSince(frame.time))).monospacedDigit()
                 }
             }
-        } else {ProgressView().frame(height:200)}
+        } else { waitingCanvas }
+    }
+    private var previewProgress: some View {
+        ProgressView().controlSize(.regular).padding(12)
+            .background(.regularMaterial, in: Circle())
+            .allowsHitTesting(false).accessibilityLabel("正在加载画面")
+    }
+    private var waitingCanvas: some View {
+        RoundedRectangle(cornerRadius:8).fill(.black)
+            .frame(maxWidth:.infinity).frame(height:canvasHeight)
+            .overlay { previewProgress }
     }
     let channel: Channel
     let legacy: Bool
@@ -548,56 +612,94 @@ struct WindowView: View {
             }
         }.disabled(channel.pending)
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack {
-                Label("窗口预览",systemImage: "macwindow").font(.headline)
-                if !legacy && channel.phase == .active {
-                    Button(live.runner == nil ? "实时" : "暂停回看") {
-                        channel.shot=nil
-                        if live.runner == nil { live.play(peer,edge:edge,fps:fps) } else {live.pause()}
-                    }.disabled(channel.pending)
-                    Picker("帧率",selection:$fps){
-                        Text("30 fps").tag(30)
-                        Text("60 fps").tag(60)
-                    }.labelsHidden().frame(width:86).onChange(of:fps){_,_ in
-                        if live.runner != nil {live.play(peer,edge:edge,fps:fps)}
-                    }
-                    Picker("画质",selection:$edge){
-                        Text("省流").tag(640)
-                        Text("标准").tag(960)
-                        Text("高清").tag(1280)
-                        Text("全高清").tag(1920)
-                    }.labelsHidden().frame(width:90).onChange(of:edge){_,_ in
-                        if live.runner != nil {live.play(peer,edge:edge,fps:fps)}
-                    }
-                }
-                Spacer()
-                if let shot = channel.shot {
-                    Text("\(shot.meta.width) × \(shot.meta.height)").foregroundStyle(.secondary)
-                    Button("另存为") { save(shot.data,name:"window.png",type:.png,channel:channel) }
-                }
-                if !legacy {
-                    Button("原图") { channel.capture(native:true) }
-                        .disabled(channel.phase != .active || channel.pending)
-                }
-                Button(live.visible && channel.click ? "截图操作" : "截图") { channel.capture() }.disabled(channel.phase != .active || channel.pending)
-            }
+    var available = CGSize.zero
+    var cinema:Binding<Bool> = .constant(false)
+    @State private var stats = false
+    private var canvasHeight:CGFloat {
+        if available == .zero {return 355}
+        let replay:CGFloat = live.runner == nil && live.frames.count>1 ? 42 : 0
+        let tools:CGFloat = channel.shot != nil && channel.click ? 92 : 0
+        return max(150,available.height-44-replay-tools-(stats ? 48:0))
+    }
+    private func togglePlayback() {
+        channel.shot=nil
+        if live.runner == nil {live.play(peer,edge:edge,fps:fps)} else {live.pause()}
+    }
+    private var options: some View {
+        Menu {
             if !legacy {
-                if peer.link.ready {WindowPicker(peer:peer,channel:channel,select:select).disabled(channel.locked)}
-                HStack {
-                    Button(channel.locked ? "解锁" : "锁定应用",systemImage:channel.locked ? "lock.fill":"lock.open") {
+                Picker("画质",selection:$edge) {
+                    Text("省流").tag(640)
+                    Text("标准").tag(960)
+                    Text("高清").tag(1280)
+                    Text("全高清").tag(1920)
+                }
+                Picker("帧率",selection:$fps) {
+                    Text("30 fps").tag(30)
+                    Text("60 fps").tag(60)
+                }
+                Toggle("显示性能",isOn:$stats)
+                Toggle("自动录屏",isOn:Binding(get:{peer.autoRecord},set:{peer.setRecording($0)}))
+                if channel.canLock || channel.locked {
+                    Button(channel.locked ? "解锁应用":"锁定应用") {
                         do {try channel.lock(!channel.locked)} catch {channel.error=error.localizedDescription}
-                    }.disabled(!channel.locked && !channel.canLock)
-                    Toggle("自动录屏",isOn:Binding(get:{peer.autoRecord},set:{peer.setRecording($0)}))
-                    if live.visible {
-                        Text(String(format:"缓存 %.1f 秒",live.duration)).monospacedDigit().font(.caption)
-                        if channel.shot != nil {Button("返回预览"){channel.shot=nil}}
-                        Button("清空"){live.stop()}
                     }
                 }
+                Divider()
+                Button("保存此帧") {if let data=live.jpeg {save(data,name:"preview.jpg",type:.jpeg,channel:channel)}}
+                    .disabled(live.seeking || !live.visible)
+                Button("原图") {channel.capture(native:true)}.disabled(channel.phase != .active)
             }
-            if !live.error.isEmpty {Text(live.error).foregroundStyle(.orange)}
+            Button(channel.click ? "截图操作":"截图") {channel.capture()}.disabled(channel.phase != .active)
+            if live.visible {Button("清空回放"){live.stop()}}
+            if !legacy && channel.busy {Divider();Button("断开画面"){channel.stop()}}
+        } label: { Image(systemName:"ellipsis.circle") }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多").disabled(channel.pending)
+    }
+    private var toolbar:some View {
+        HStack(spacing:14) {
+            if !legacy && peer.link.ready {
+                WindowPicker(peer:peer,channel:channel,select:select)
+            } else {Text("窗口预览")}
+            if channel.locked {
+                Button{try? channel.lock(false)} label:{Image(systemName:"lock.fill")}.help("解锁应用")
+            }
+            Spacer(minLength:6)
+            if let shot=channel.shot {
+                Button("另存为") { save(shot.data,name:"window.png",type:.png,channel:channel) }
+                if live.visible {Button("返回实时"){channel.shot=nil;if live.runner==nil {live.play(peer,edge:edge,fps:fps)}}}
+            } else if !legacy && channel.phase == .active {
+                if channel.runID=="desktop" {
+                    Button("只读 · 启用控制"){select("desktop-control","整个桌面")}
+                        .help("在 Windows 勾选「允许桌面控制」后点这里")
+                }
+                if live.runner == nil {
+                    if live.visible { Text("回放 · 只读").foregroundStyle(.secondary) }
+                    Button("返回实时") {togglePlayback()}.disabled(channel.pending)
+                } else {
+                    Button {togglePlayback()} label:{ Image(systemName:"pause.fill") }
+                        .help("暂停回看").disabled(channel.pending)
+                }
+            }
+            if !legacy && peer.link.ready {
+                Button {cinema.wrappedValue.toggle()} label:{
+                    Image(systemName:cinema.wrappedValue ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
+                }.help(cinema.wrappedValue ? "返回设备控制台":"放大画面").keyboardShortcut(.escape,modifiers:[])
+            }
+            options
+        }.buttonStyle(.borderless).frame(height:32).padding(.horizontal,6)
+    }
+    private func openPreview() {
+        guard !legacy,peer.link.ready else {return}
+        if !channel.busy && !channel.locked && !live.visible {
+            select("desktop-control","整个桌面")
+        } else if channel.phase == .active && !live.visible && channel.shot==nil {
+            live.play(peer,edge:edge,fps:fps)
+        }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            toolbar
             if live.visible && channel.shot == nil {
                 preview
             } else if let shot = channel.shot, let image = NSImage(data: shot.data) {
@@ -616,17 +718,37 @@ struct WindowView: View {
                         .gesture(DragGesture(minimumDistance:0, coordinateSpace:.local).onEnded { event in
                             gesture(event,shot,proxy.size)
                         })
-                        .overlay { if channel.pending { ProgressView() } }
-                }.frame(height: 340)
+                        .overlay { if channel.pending { previewProgress } }
+                }.frame(height:canvasHeight)
+            } else if channel.phase == .active && !legacy {
+                Button("启动实时预览") {togglePlayback()}
+                    .disabled(channel.pending).frame(maxWidth:.infinity).frame(height:canvasHeight)
+            } else if channel.busy {
+                waitingCanvas
+            } else if peer.link.ready {
+                Button("打开桌面",systemImage:"display"){select("desktop-control","整个桌面")}
+                    .frame(maxWidth:.infinity).frame(height:canvasHeight)
             } else {
-                ContentUnavailableView("暂无截图", systemImage: "photo").frame(height: 175)
+                ContentUnavailableView("暂无截图", systemImage:"photo").frame(height:175)
             }
-        }.panel()
-        .onChange(of:channel.session){_,id in
-            if !id.isEmpty, let target=autoPreview {
-                autoPreview=nil
-                if channel.runID==target && live.runner==nil && (target=="desktop" || peer.autoRecord) {live.play(peer,edge:edge,fps:fps)}
+        }
+        .overlay(alignment:.bottom) {
+            let message = channel.error.isEmpty ? live.error : channel.error
+            if !message.isEmpty && !legacy {
+                HStack {
+                    Text(message).lineLimit(2)
+                    Button {channel.error=""; live.dismissError()} label:{Image(systemName:"xmark")}
+                }.font(.callout).padding(9).background(.regularMaterial,in:RoundedRectangle(cornerRadius:9)).padding(8)
             }
+        }
+        .onAppear {openPreview()}
+        .onChange(of:fps) {_,_ in if live.runner != nil {live.play(peer,edge:edge,fps:fps)} }
+        .onChange(of:edge) {_,_ in if live.runner != nil {live.play(peer,edge:edge,fps:fps)} }
+        .onChange(of:channel.session) {_,id in
+            guard !id.isEmpty else {return}
+            let selected=autoPreview==channel.runID
+            autoPreview=nil
+            if (channel.desktop || selected) && live.runner==nil {live.play(peer,edge:edge,fps:fps)}
         }
         .onDisappear {autoPreview=nil}
     }

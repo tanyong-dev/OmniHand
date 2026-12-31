@@ -20,6 +20,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 enum Action {
     Video,
+    Pointer(window::DesktopEvent),
+    Keyboard(window::DesktopKey),
     Status,
     Capture,
     Preview { edge: u32, region: Option<[u32; 4]> },
@@ -106,18 +108,50 @@ pub fn start(addr: &str, click: bool, run: Option<&str>) -> Result<()> {
             let mut socket = match listener.accept() {
                 Ok((s, _)) => s,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(if run == Some("desktop-control") {
+                        3
+                    } else {
+                        25
+                    }));
                     continue;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e).context("窗口本地接入失败"),
             };
-            socket.set_nonblocking(false)?;
-            socket.set_read_timeout(Some(Duration::from_millis(750)))?;
-            socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+            // A paused preview may exit while its request is still in the
+            // accept queue. On macOS even setting SO_RCVTIMEO can then fail.
+            // Discard just this caller, never the authenticated window session.
+            if socket.set_nonblocking(false).is_err()
+                || socket
+                    .set_read_timeout(Some(Duration::from_millis(750)))
+                    .is_err()
+                || socket
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .is_err()
+            {
+                continue;
+            }
             let Ok(action) = receive(&mut socket) else {
                 continue;
             };
             let result = match action {
+                Action::Keyboard(event) => {
+                    let sent = run == Some("desktop-control") && client.keyboard(event)?;
+                    let _ = send(&mut socket, json!({"sent":sent}));
+                    continue;
+                }
+                Action::Pointer(event) => {
+                    let sent = run == Some("desktop-control") && client.pointer(event)?;
+                    let _ = send(&mut socket, json!({"sent":sent}));
+                    continue;
+                }
                 Action::Video => {
                     let reply = match client.video_ticket() {
                         Ok(ticket) => json!({"ticket":ticket}),
@@ -173,7 +207,9 @@ fn call(id: &str, action: Action, active: impl FnOnce() -> bool) -> Result<(Valu
     );
     let mut s = UnixStream::connect(file).context("无法连接窗口会话")?;
     s.set_write_timeout(Some(Duration::from_secs(1)))?;
-    let delay = if matches!(action, Action::Status) {
+    let delay = if matches!(action, Action::Pointer(_) | Action::Keyboard(_)) {
+        Duration::from_secs(3)
+    } else if matches!(action, Action::Status) {
         Duration::from_millis(400)
     } else {
         Duration::from_secs(32)
@@ -240,6 +276,61 @@ pub fn video(token: &str, addr: &str, id: &str, edge: u32, fps: u32) -> Result<(
             Ok(())
         },
     )
+}
+// One acknowledged event at a time. The UI coalesces motion while waiting.
+pub fn pointer_feed(id: &str) -> Result<()> {
+    use std::io::BufRead;
+    use window::{DesktopEvent, MouseAction};
+    // Losing focus closes the worker pipe. Release an unfinished drag even
+    // if the final acknowledgement could not be written to the console.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Event {
+        Mouse(DesktopEvent),
+        Key(window::DesktopKey),
+    }
+    struct DragGuard<'a> {
+        id: &'a str,
+        held: bool,
+    }
+    impl Drop for DragGuard<'_> {
+        fn drop(&mut self) {
+            if self.held {
+                let cancel = DesktopEvent {
+                    x: 0,
+                    y: 0,
+                    action: MouseAction::Cancel,
+                };
+                let _ = call(self.id, Action::Pointer(cancel), || false);
+            }
+        }
+    }
+    let mut drag = DragGuard { id, held: false };
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.by_ref().take(2048).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        ensure!(line.last() == Some(&b'\n'), "输入事件过长");
+        let event = match serde_json::from_slice::<Event>(&line)? {
+            Event::Mouse(e) => e,
+            Event::Key(key) => {
+                let (reply, _) = call(id, Action::Keyboard(key), || false)?;
+                out.write_all(if reply["sent"] == true { b"1" } else { b"0" })?;
+                out.flush()?;
+                continue;
+            }
+        };
+        drag.held |= matches!(event.action, MouseAction::Begin);
+        let (reply, _) = call(id, Action::Pointer(event), || false)?;
+        drag.held =
+            reply["sent"] == true && matches!(event.action, MouseAction::Begin | MouseAction::Drag);
+        out.write_all(if reply["sent"] == true { b"1" } else { b"0" })?;
+        out.flush()?;
+    }
 }
 pub fn feed(id: &str, edge: u32) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};

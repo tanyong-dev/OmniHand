@@ -34,4 +34,5 @@ jobs:
           persist-credentials: false
       - run: rustup update stable --no-self-update
       - run: cargo +stable build --locked --bin device-desk --bin device-agent
+      - run: cargo +stable test --locked --bin device-desk
       - run: cargo +stable build --locked --manifest-path extensions/browser/Cargo.toml

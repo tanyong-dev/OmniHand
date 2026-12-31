@@ -27,6 +27,14 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "assist_ui.rs"]
+mod assist_ui;
+#[path = "theme.rs"]
+mod theme;
+#[path = "updates_ui.rs"]
+mod updates_ui;
+#[path = "viewer.rs"]
+mod viewer;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -37,8 +45,9 @@ fn decode(b: &[u16]) -> Option<String> {
     String::from_utf16(&b[..b.iter().position(|&n| n == 0)?]).ok()
 }
 
-fn addresses() -> Vec<Ipv4Addr> {
+fn interfaces() -> Vec<(Ipv4Addr, String)> {
     let mut addresses = vec![];
+    let mut physical = Vec::new();
     // The IP Helper allocation contains NumEntries rows followed by no pointers.
     // Request only local IPv4 addresses. No traffic is generated.
     unsafe {
@@ -50,15 +59,43 @@ fn addresses() -> Vec<Ipv4Addr> {
                     continue;
                 }
                 let ip = Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes());
-                if ip.is_private() && !addresses.contains(&ip) {
-                    addresses.push(ip);
+                if ip.is_private() && !addresses.iter().any(|(a, _)| *a == ip) {
+                    let mut guid = windows_sys::core::GUID::from_u128(0);
+                    let id = if ConvertInterfaceLuidToGuid(&row.InterfaceLuid, &mut guid) == 0 {
+                        format!(
+                            "{:08x}{:04x}{:04x}{:016x}",
+                            guid.data1,
+                            guid.data2,
+                            guid.data3,
+                            u64::from_be_bytes(guid.data4)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let mut adapter = MIB_IF_ROW2 {
+                        InterfaceLuid: row.InterfaceLuid,
+                        ..Default::default()
+                    };
+                    // Prefer an operational hardware interface over virtual adapters for first setup.
+                    if GetIfEntry2(&mut adapter) == 0
+                        && adapter.OperStatus
+                            == windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp
+                        && adapter.InterfaceAndOperStatusFlags._bitfield & 1 != 0
+                    {
+                        physical.push(ip);
+                    }
+                    addresses.push((ip, id));
                 }
             }
             FreeMibTable(table.cast());
         }
     }
-    addresses.push(Ipv4Addr::LOCALHOST);
+    addresses.sort_by_key(|(ip, _)| !physical.contains(ip));
+    addresses.push((Ipv4Addr::LOCALHOST, String::new()));
     addresses
+}
+fn addresses() -> Vec<Ipv4Addr> {
+    interfaces().into_iter().map(|(ip, _)| ip).collect()
 }
 fn choose(hwnd: HWND, folder: bool) -> Option<String> {
     // Native pickers copy into owned buffers. The returned folder PIDL is freed
@@ -110,15 +147,25 @@ fn choose(hwnd: HWND, folder: bool) -> Option<String> {
 struct Preferences {
     binding: Vec<u8>,
     endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    adapter: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hide_discovery: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cross_network: bool,
     resume: bool,
     mode: Mode,
     paths: [String; 2],
     #[serde(default)]
     projects: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    projects_disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
     #[serde(default)]
     desktop_notice: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    desktop_control: bool,
 }
 impl Preferences {
     fn binding(path: &Path) -> Result<Vec<u8>> {
@@ -171,7 +218,15 @@ impl Preferences {
 }
 struct Desk {
     hwnd: HWND,
+    updates: updates_ui::Updates,
+    theme: theme::Theme,
+    assist: assist_ui::Assist,
     job: Option<Job>,
+    advert: Option<crate::discovery::Advertisement>,
+    lan_task: Option<crate::lan::Task>,
+    waiting_network: bool,
+    pending_restore: Option<Continuation>,
+    next_network_check: Instant,
     queue: VecDeque<Question>,
     displayed: Option<Instant>,
     notice: String,
@@ -179,7 +234,6 @@ struct Desk {
     closing: bool,
     revoking: bool,
     stopping: bool,
-    remember_on_connect: bool,
     connected: bool,
     ssh: bool,
     record: PathBuf,
@@ -201,7 +255,15 @@ impl Desk {
         let prefs = Preferences::load(&record).unwrap_or_default();
         let mut desk = Self {
             hwnd,
+            updates: Default::default(),
+            theme: Default::default(),
+            assist: Default::default(),
             job: None,
+            advert: None,
+            lan_task: None,
+            waiting_network: false,
+            pending_restore: None,
+            next_network_check: Instant::now(),
             queue: VecDeque::new(),
             displayed: None,
             running: String::new(),
@@ -209,7 +271,6 @@ impl Desk {
             closing: false,
             revoking: false,
             stopping: false,
-            remember_on_connect: false,
             connected: false,
             ssh: false,
             record,
@@ -220,6 +281,17 @@ impl Desk {
             history: VecDeque::new(),
         };
         desk.refresh();
+        unsafe {
+            CheckDlgButton(
+                hwnd,
+                47,
+                if desk.prefs.hide_discovery {
+                    BST_UNCHECKED
+                } else {
+                    BST_CHECKED
+                },
+            );
+        }
         desk.set(125, "等待 Mac 指定应用");
         for (i, m) in [Mode::Ask, Mode::Full].into_iter().enumerate() {
             unsafe {
@@ -229,22 +301,31 @@ impl Desk {
                 }
             }
         }
-        for i in 0..2 {
-            desk.set(152 + i as i32, &desk.prefs.paths[i]);
+        desk.setup_folders();
+        desk.auto_check();
+        unsafe {
+            SetTimer(hwnd, 5, 86_400_000, None);
         }
-        desk.set(154, &desk.prefs.projects);
         let old_address = desk.prefs.endpoint.clone();
         if let Some((ip, port)) = old_address.split_once(':') {
             desk.set(110, port);
-            if let Some(idx) = addresses().iter().position(|a| a.to_string() == ip) {
-                unsafe {
-                    SendDlgItemMessageW(hwnd, 10, CB_SETCURSEL, idx, 0);
-                }
+            if let Ok(ip) = ip.parse() {
+                let _ = desk.select_ip(ip);
             }
         }
         if desk.prefs.resume {
             unsafe {
                 CheckDlgButton(hwnd, 41, BST_CHECKED);
+            }
+        }
+        if desk.prefs.cross_network {
+            unsafe {
+                CheckDlgButton(hwnd, 49, BST_CHECKED);
+            }
+        }
+        if desk.prefs.desktop_control {
+            unsafe {
+                CheckDlgButton(hwnd, 46, BST_CHECKED);
             }
         }
         desk.describe();
@@ -267,15 +348,143 @@ impl Desk {
         }
         if std::env::args_os().len() > 1 {
             desk.notice = "新版请在窗口内开启共享。未使用旧启动参数。".into();
-        } else if desk.prefs.resume && desk.endpoint() == old_address {
+        } else if desk.prefs.resume
+            && desk.prefs.adapter.is_empty()
+            && desk.endpoint() == old_address
+        {
             if let Err(e) = desk.start_with(restore) {
                 desk.notice = e.to_string();
             }
+        } else if desk.prefs.resume && !desk.prefs.adapter.is_empty() {
+            if let Some(ip) = desk.next_address() {
+                if let Err(e) = desk.select_ip(ip).and_then(|_| desk.start_with(restore)) {
+                    desk.notice = e.to_string();
+                }
+            } else {
+                desk.pending_restore = restore;
+                desk.waiting_network = unsafe { SetTimer(hwnd, 2, 3000, None) } != 0;
+                desk.notice = "等待原网卡连接局域网，可随时暂停。".into();
+            }
         } else if desk.prefs.resume {
-            desk.notice = "网络地址已变更，已暂停自动共享。".into();
+            desk.notice = "网络地址已变更，请选择网卡并开启共享。".into();
         }
         desk.controls();
         Ok(desk)
+    }
+    fn setup_folders(&mut self) {
+        let Some(local) = self.record.parent().and_then(Path::parent) else {
+            return;
+        };
+        if let Err(err) = crate::defaults::configure(
+            local,
+            crate::defaults::downloads().as_deref(),
+            &mut self.prefs.paths,
+            &mut self.prefs.projects,
+            self.prefs.projects_disabled,
+        ) {
+            self.log(format!("默认目录不可用，请手动选择：{err}"));
+        }
+        self.set(152, &self.prefs.paths[0]);
+        self.set(153, &self.prefs.paths[1]);
+        self.set(154, &self.prefs.projects);
+        self.event("应用就绪");
+    }
+    fn event(&self, kind: &'static str) {
+        if let Some(local) = self.record.parent().and_then(Path::parent) {
+            crate::defaults::event(local, &self.prefs.paths[1], kind);
+        }
+    }
+    fn next_address(&self) -> Option<Ipv4Addr> {
+        let old = self.prefs.endpoint.parse().ok()?;
+        device_lab::pairing::trust::adapter_address(&self.prefs.adapter, old, &interfaces())
+    }
+    fn select_ip(&self, ip: Ipv4Addr) -> Result<()> {
+        self.refresh();
+        let index = unsafe {
+            SendDlgItemMessageW(
+                self.hwnd,
+                10,
+                CB_FINDSTRINGEXACT,
+                usize::MAX,
+                wide(&ip.to_string()).as_ptr() as isize,
+            )
+        };
+        ensure!(index >= 0, "网卡地址已变化");
+        unsafe {
+            SendDlgItemMessageW(self.hwnd, 10, CB_SETCURSEL, index as usize, 0);
+        }
+        ensure!(self.get(10) == ip.to_string(), "无法选择网卡");
+        Ok(())
+    }
+    fn sync_signal(&mut self) {
+        if let Some(job) = &self.job
+            && !self.stopping
+            && !self.revoking
+            && let Err(e) =
+                job.set_signal(self.prefs.cross_network, &self.record, &self.prefs.endpoint)
+        {
+            self.notice = format!("跨网协调不可用：{e}");
+        }
+    }
+    fn publish(&mut self) {
+        self.sync_signal();
+        self.advert = None;
+        if self.job.is_none()
+            || self.stopping
+            || self.prefs.hide_discovery
+            || self.prefs.endpoint.starts_with("127.")
+        {
+            return;
+        }
+        match crate::discovery::Advertisement::publish(&self.prefs.endpoint, &self.record) {
+            Ok(a) => self.advert = Some(a),
+            Err(e) => self.notice = format!("局域网发现不可用，请使用 IP 连接。{e}"),
+        }
+    }
+    fn network_changed(&mut self) {
+        if self.stopping
+            || self.closing
+            || self.revoking
+            || !self.prefs.resume
+            || self.prefs.adapter.is_empty()
+            || !self.record.is_file()
+            || self.connected
+            || !self.queue.is_empty()
+        {
+            return;
+        }
+        let Some(ip) = self.next_address() else {
+            self.advert = None;
+            if let Some(job) = &self.job {
+                let _ = job.set_signal(false, &self.record, &self.prefs.endpoint);
+            }
+            return;
+        };
+        if self.waiting_network {
+            let restore = self.pending_restore.take();
+            if let Err(e) = self.select_ip(ip).and_then(|_| self.start_with(restore)) {
+                self.notice = e.to_string();
+            }
+            self.controls();
+            return;
+        }
+        let Some(job) = self.job.as_ref() else { return };
+        let value = format!("{}:{}", ip, self.get(110));
+        if value == self.prefs.endpoint {
+            self.sync_signal();
+            if self.advert.is_none() && !self.prefs.hide_discovery {
+                self.publish();
+            }
+            return;
+        }
+        if let Err(e) = self.select_ip(ip).and_then(|_| job.rebind(&value)) {
+            self.notice = e.to_string();
+            return;
+        }
+        self.prefs.endpoint = value.clone();
+        self.log(format!("网络地址已更新   ·   {value}"));
+        self.remember();
+        self.publish();
     }
     fn refresh(&self) {
         unsafe {
@@ -316,10 +525,8 @@ impl Desk {
         self.set(
             43,
             match self.prefs.mode {
-                Mode::Ask => "含桌面查看与应用操作。调试断线 10 分钟内可恢复，暂停共享即结束。",
-                Mode::Full => {
-                    "信任的 Mac 可查看整个桌面、操作应用、管理本机批准的扩展并使用已配置的 SSH。"
-                }
+                Mode::Ask => "每次连接审批一次，暂停共享即结束。",
+                Mode::Full => "受信任的 Mac 可操作应用，使用扩展和 SSH。",
             },
         )
     }
@@ -348,35 +555,102 @@ impl Desk {
         format!("{}:{}", self.get(10), self.get(110))
     }
     fn controls(&self) {
-        let off = self.job.is_none() && !self.revoking && !self.closing;
-        for id in [10, 11, 40, 41, 42, 110, 140, 124, 127] {
+        let off = self.job.is_none() && !self.revoking && !self.closing && !self.waiting_network;
+        for id in [10, 11, 40, 42, 110, 140, 124, 127] {
             self.enable(id, off);
         }
         let paired = self.record.is_file();
+        self.enable(
+            41,
+            off || (paired
+                && self.job.is_some()
+                && !self.stopping
+                && !self.closing
+                && !self.revoking
+                && self.queue.is_empty()),
+        );
+        self.enable(
+            46,
+            paired && !self.revoking && !self.stopping && self.queue.is_empty(),
+        );
         self.enable(33, paired && !self.revoking && !self.stopping);
-        self.set(
-            22,
-            if paired {
-                "已配对   ·   仅限受信任的 Mac"
-            } else {
-                "未配对   ·   首次连接请核对校验码"
-            },
+        self.enable(
+            48,
+            self.lan_task.is_none()
+                && !self.stopping
+                && !self.closing
+                && !self.revoking
+                && self.queue.is_empty(),
         );
-        self.enable(32, self.job.is_some() && !self.stopping);
-        self.set(
-            12,
-            if self.stopping {
-                "正在停止"
-            } else if self.ssh {
-                "已连接 · SSH"
-            } else if self.connected {
-                "已连接"
-            } else if off {
-                "已暂停"
-            } else {
-                "等待连接"
-            },
+        self.enable(
+            49,
+            !self.stopping && !self.revoking && self.queue.is_empty(),
         );
+        let details = self
+            .job
+            .as_ref()
+            .filter(|_| !self.stopping && !self.revoking)
+            .and_then(Job::signal_details);
+        let number = details.as_ref().map_or(0, |v| v.0);
+        let number = if number == 0 {
+            String::new()
+        } else {
+            format!(
+                "{} {:03} {:03}",
+                number / 1_000_000,
+                number / 1000 % 1000,
+                number % 1000
+            )
+        };
+        if self.get(51) != number {
+            self.set(51, &number);
+        }
+        self.enable(52, !number.is_empty());
+        self.enable(55, !paired && details.is_some() && self.queue.is_empty());
+        let password = match &details {
+            None => String::new(),
+            Some(_) if paired => "已配对".to_owned(),
+            Some((_, None)) => "请刷新".to_owned(),
+            Some((_, Some(text))) => text
+                .as_bytes()
+                .chunks(4)
+                .map(|g| std::str::from_utf8(g).unwrap())
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        if self.get(54) != password {
+            self.set(54, &password);
+        }
+        if paired {
+            self.set(
+                22,
+                if self.prefs.cross_network && self.job.is_some() && !self.stopping {
+                    if self.job.as_ref().is_some_and(Job::signal_online) {
+                        "已配对   ·   跨网在线"
+                    } else {
+                        "已配对   ·   正在连接协调服务"
+                    }
+                } else {
+                    "已配对   ·   仅限受信任的 Mac"
+                },
+            );
+        } else if details.is_some() {
+            self.set(
+                22,
+                if self.job.as_ref().is_some_and(Job::signal_online) {
+                    "10 分钟有效 · 配对后完全授权"
+                } else if details.is_some_and(|d| d.1.is_none()) {
+                    "随机密码已失效"
+                } else {
+                    "正在连接协调服务"
+                },
+            );
+        } else if let Some(advert) = &self.advert {
+            self.set(22, &format!("附近设备   ·   {}", advert.label()));
+        } else {
+            self.set(22, "未配对   ·   首次连接请核对校验码");
+        }
+        self.connection_status();
         for (id, row) in [(122, 2), (123, 3)] {
             self.enable(
                 id,
@@ -393,21 +667,33 @@ impl Desk {
             !self.stopping
                 && !self.closing
                 && self.prefs.mode == Mode::Ask
-                && paired
-                && (self.connected || (allow && self.queue.front().is_some_and(|q| !q.pairing))),
+                && ((paired && self.connected) || (allow && !self.queue.is_empty())),
         );
         if self.connected && self.prefs.mode == Mode::Ask {
-            self.set(
-                43,
-                "始终允许将启用完全授权，含桌面、应用和已配置的 SSH，重开应用自动共享。",
-            );
+            self.set(43, "始终允许后免审批，并在打开时恢复共享。");
         } else {
             self.describe();
         }
+        let pairing = self.queue.front().is_some_and(|q| q.pairing);
+        self.set(
+            45,
+            if pairing {
+                "配对并始终允许"
+            } else {
+                "始终允许此 Mac"
+            },
+        );
+        if pairing && self.prefs.mode == Mode::Ask {
+            self.set(43, "始终允许后免审批，启动与换网自动恢复共享。");
+        }
         self.set(
             30,
-            if self.queue.front().is_some_and(|q| q.pairing) {
-                "一致，信任此 Mac"
+            if pairing {
+                if self.prefs.mode == Mode::Full {
+                    "配对并允许"
+                } else {
+                    "配对，之后审批"
+                }
             } else {
                 "允许本次调试"
             },
@@ -418,10 +704,12 @@ impl Desk {
             .filter_map(|(i, n)| (self.activity[i] > 0).then_some(n))
             .collect::<Vec<_>>()
             .join("  ·  ");
-        self.set(131, &self.running);
+
         self.set(
             130,
-            if !active.is_empty() {
+            if !self.running.is_empty() {
+                &self.running
+            } else if !active.is_empty() {
                 &active
             } else if self.connected {
                 "已连接，等待调试请求"
@@ -454,15 +742,32 @@ impl Desk {
             unsafe { SetTimer(self.hwnd, 1, 125, None) } != 0,
             "无法启动设备状态更新"
         );
+        unsafe {
+            KillTimer(self.hwnd, 2);
+        }
+        self.waiting_network = false;
         self.job = Some(job);
+        self.event("共享已开启");
         self.prefs.desktop_notice = true;
         self.prefs.endpoint = addr.clone();
         self.prefs.resume = self.checked(41);
+        self.prefs.adapter = interfaces()
+            .into_iter()
+            .find(|(ip, _)| ip.to_string() == self.get(10))
+            .map(|(_, id)| id)
+            .unwrap_or_default();
         self.log(format!("{}   ·   {addr}", self.prefs.mode.name()));
+        self.publish();
         self.remember();
         Ok(())
     }
     fn stop(&mut self) {
+        self.advert = None;
+        self.pending_restore = None;
+        self.waiting_network = false;
+        unsafe {
+            KillTimer(self.hwnd, 2);
+        }
         if let Some(job) = &self.job {
             if self.closing && self.prefs.resume && !self.revoking && !self.stopping {
                 self.prefs.continuation = job.checkpoint();
@@ -487,7 +792,9 @@ impl Desk {
         self.application = None;
         self.set(125, "等待 Mac 指定应用");
         self.running.clear();
-        self.remember_on_connect = false;
+        if self.connected {
+            self.event("设备已断开");
+        }
         self.connected = false;
         self.ssh = false;
         self.activity = [0; 6];
@@ -501,6 +808,10 @@ impl Desk {
             Action::ManageApp => Operation::ManageApp,
             Action::AppWindow => Operation::AppWindow,
             Action::Desktop => Operation::Desktop,
+            Action::DesktopControl => {
+                ensure!(self.prefs.desktop_control, "未开启桌面控制");
+                Operation::DesktopControl
+            }
             Action::Project | Action::RunWindow => {
                 ensure!(
                     !self.prefs.projects.is_empty(),
@@ -565,6 +876,16 @@ impl Desk {
             r.reject("设备未连接");
             return;
         }
+        // Reject before accepting the channel so the Mac receives a reason
+        // instead of EOF. Capture and input still check the desktop on use.
+        if matches!(
+            a,
+            Action::Desktop | Action::DesktopControl | Action::FindApp
+        ) && !device_window::interactive()
+        {
+            r.reject("Windows 桌面不可用，请解锁或退出安全桌面后重试");
+            return;
+        }
         match self.operation(a) {
             Ok(op) => {
                 if r.grant(op) {
@@ -573,7 +894,9 @@ impl Desk {
             }
             Err(e) => {
                 self.notice = e.to_string();
-                r.reject(if matches!(a, Action::Project | Action::RunWindow) {
+                r.reject(if a == Action::DesktopControl {
+                    "请在 Windows 勾选「允许桌面控制」"
+                } else if matches!(a, Action::Project | Action::RunWindow) {
                     "请在 Windows 暂停共享并选择专用测试包目录"
                 } else {
                     match a.row() {
@@ -587,11 +910,7 @@ impl Desk {
         }
     }
     fn remember_mac(&mut self) {
-        if !self.connected
-            || self.stopping
-            || !self.record.is_file()
-            || self.prefs.mode != Mode::Ask
-        {
+        if self.stopping || !self.record.is_file() || self.prefs.mode != Mode::Ask {
             return;
         }
         let old_resume = self.prefs.resume;
@@ -627,14 +946,17 @@ impl Desk {
             && !self
                 .queue
                 .front()
-                .is_some_and(|q| !q.pairing && Instant::now() < q.deadline)
+                .is_some_and(|q| self.prefs.mode == Mode::Ask && Instant::now() < q.deadline)
         {
             return;
         }
         if let Some(q) = self.queue.pop_front() {
-            self.remember_on_connect = id == 45;
             self.displayed = None;
-            q.answer(id != 31);
+            if id == 45 {
+                q.allow_and_remember();
+            } else {
+                q.answer(id != 31);
+            }
             self.log(
                 if id != 31 {
                     "调试已授权"
@@ -650,7 +972,40 @@ impl Desk {
             return;
         }
         match id {
+            201..=244 => self.assist_command(id),
+            57 => self.click_update(),
             11 if self.job.is_none() => self.refresh(),
+            52 if !self.get(51).is_empty() => unsafe {
+                SendDlgItemMessageW(self.hwnd, 51, EM_SETSEL, 0, -1);
+                SendDlgItemMessageW(self.hwnd, 51, WM_COPY, 0, 0);
+            },
+            55 if !self.record.exists() && self.queue.is_empty() => {
+                if let Some(job) = &self.job
+                    && let Err(e) = job.refresh_password()
+                {
+                    self.notice = e.to_string();
+                }
+            }
+            49 if !self.stopping && self.queue.is_empty() => {
+                if self.checked(49)
+                    && unsafe {
+                        MessageBoxW(self.hwnd,wide("共享期间向 signal.tanyarc.com 登记设备 ID。一次性配对密码在 10 分钟内有效，验证后自动信任该 Mac 并授予完全调试权限。请只交给可信的人。服务器可见公网 IP 和在线状态，画面与文件仅在设备间直传。").as_ptr(),wide("开启跨网直连？").as_ptr(),MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2)
+                    } != IDYES
+                {
+                    unsafe {
+                        CheckDlgButton(self.hwnd, 49, BST_UNCHECKED);
+                    }
+                    return;
+                }
+                self.prefs.cross_network = self.checked(49);
+                self.sync_signal();
+                self.remember();
+            }
+            47 => {
+                self.prefs.hide_discovery = !self.checked(47);
+                self.publish();
+                self.remember();
+            }
             40 if self.job.is_none() => {
                 let index = unsafe { SendDlgItemMessageW(self.hwnd, 40, CB_GETCURSEL, 0, 0) };
                 self.prefs.mode = match index {
@@ -659,9 +1014,45 @@ impl Desk {
                 };
 
                 self.describe();
-                self.notice = "点「开启共享」生效。".into();
+                self.notice = "点「开启调试共享」生效。".into();
+            }
+            46 if !self.stopping && self.record.is_file() && self.queue.is_empty() => {
+                self.prefs.desktop_control = self.checked(46);
+                if !self.prefs.desktop_control && self.activity[1] > 0 {
+                    self.stop();
+                    self.log("已关闭桌面控制，暂停共享。".into());
+                } else {
+                    self.log(
+                        if self.prefs.desktop_control {
+                            "已允许配对的 Mac 操作整个桌面"
+                        } else {
+                            "已关闭桌面控制"
+                        }
+                        .into(),
+                    );
+                    self.remember();
+                }
+            }
+            41 if self.job.is_some() && !self.stopping && self.queue.is_empty() => {
+                self.prefs.resume = self.checked(41);
+                if !self.prefs.resume {
+                    self.prefs.continuation = None;
+                }
+                self.log(
+                    if self.prefs.resume {
+                        "打开应用和换网时将恢复共享"
+                    } else {
+                        "已关闭自动恢复，本次共享继续"
+                    }
+                    .into(),
+                );
+                self.remember();
             }
             42 if self.job.is_none() => {
+                self.prefs.desktop_control = false;
+                unsafe {
+                    CheckDlgButton(self.hwnd, 46, BST_UNCHECKED);
+                }
                 self.prefs.mode = Mode::Ask;
                 unsafe {
                     SendDlgItemMessageW(self.hwnd, 40, CB_SETCURSEL, 0, 0);
@@ -682,6 +1073,7 @@ impl Desk {
                 } else {
                     return;
                 };
+                self.prefs.projects_disabled = path.is_empty();
                 self.prefs.projects = path;
                 self.set(154, &self.prefs.projects);
                 self.notice = "仅将可信的便携版 ZIP 或构建摘要放在测试包目录。".into();
@@ -692,9 +1084,7 @@ impl Desk {
                     self.set(id + 30, &path);
                     self.prefs.paths[(id - 122) as usize] = path;
                     self.displayed = None;
-                    if self.job.is_some() {
-                        self.remember();
-                    }
+                    self.remember();
                 }
             }
             140 => {
@@ -711,6 +1101,30 @@ impl Desk {
             33 => {
                 self.revoking = true;
                 self.stop();
+            }
+            48 if self.lan_task.is_none() && self.queue.is_empty() => {
+                let addr = self.endpoint().parse::<std::net::SocketAddrV4>();
+                match addr.ok().and_then(|a| {
+                    interfaces()
+                        .into_iter()
+                        .find(|(ip, _)| *ip == *a.ip())
+                        .map(|(_, id)| (a, id))
+                }) {
+                    Some((addr, id)) if !id.is_empty() && addr.port() != 0 => {
+                        match crate::lan::configure(self.hwnd, addr.port(), &id, self.checked(47)) {
+                            Ok(Some(task)) => {
+                                self.lan_task = Some(task);
+                                self.notice = "正在更新局域网设置…".into();
+                                unsafe {
+                                    SetTimer(self.hwnd, 3, 400, None);
+                                }
+                            }
+                            Ok(None) => return,
+                            Err(e) => self.notice = e.to_string(),
+                        }
+                    }
+                    _ => self.notice = "请先选择本机局域网地址和有效端口。".into(),
+                }
             }
             44 => {
                 let history = self
@@ -733,6 +1147,8 @@ impl Desk {
                     );
                 }
             }
+            2 if self.theme.connect => self.assist_command(233),
+            2 if self.theme.settings => self.show_settings(false),
             2 => self.close(),
             _ => return,
         }
@@ -769,9 +1185,8 @@ impl Desk {
                     self.notice.clear();
                     self.ssh = s.ends_with("SSH");
                     self.connected = true;
-                    if std::mem::take(&mut self.remember_on_connect) {
-                        self.remember_mac();
-                    }
+                    self.event("设备已连接");
+                    self.publish();
                     self.log(format!(
                         "已验证 Mac   ·   {}{}",
                         self.prefs.mode.name(),
@@ -786,7 +1201,21 @@ impl Desk {
                     self.notice = s;
                 }
             }
-            Event::Verify(q) => self.queue.push_back(q),
+            Event::Verify(q) if q.pairing && q.verified_invitation => {
+                if self.prefs.cross_network && !self.stopping && !self.revoking && !self.closing {
+                    q.allow_and_remember();
+                } else {
+                    q.answer(false);
+                }
+            }
+            Event::Verify(q) => {
+                self.show_settings(true);
+                self.queue.push_back(q);
+            }
+            Event::SaveTrust(ack) => {
+                self.remember_mac();
+                let _ = ack.send(());
+            }
             Event::Access(r) => self.request(r),
             Event::AppClosed => {
                 self.application = None;
@@ -806,16 +1235,30 @@ impl Desk {
                 self.log(text);
             }
             Event::Activity(a, on, reason) => {
+                self.event(if on {
+                    "调试任务开始"
+                } else {
+                    "调试任务结束"
+                });
                 let count = &mut self.activity[a.row()];
                 if on {
-                    if a == Action::Desktop {
+                    if matches!(a, Action::Desktop | Action::DesktopControl) {
                         self.application = None;
-                        self.set(125, "正在共享整个桌面 · 只读");
+                        self.set(
+                            125,
+                            if a == Action::DesktopControl {
+                                "正在共享整个桌面 · 可操作"
+                            } else {
+                                "正在共享整个桌面 · 只读"
+                            },
+                        );
                     }
                     self.log(format!("开始   ·   {}", a.name()));
                 } else {
                     *count = count.saturating_sub(1);
-                    if a == Action::Desktop && self.application.is_none() {
+                    if matches!(a, Action::Desktop | Action::DesktopControl)
+                        && self.application.is_none()
+                    {
                         self.set(125, "等待 Mac 指定应用");
                     }
                     let reason = reason.unwrap_or_default();
@@ -835,6 +1278,7 @@ impl Desk {
                 unsafe {
                     KillTimer(self.hwnd, 1);
                 }
+                self.advert = None;
                 self.job = None;
                 if !self.stopping
                     && let Err(e) = result
@@ -869,15 +1313,27 @@ impl Desk {
             };
             self.handle(event);
         }
+        if self.job.is_some() && Instant::now() >= self.next_network_check {
+            self.next_network_check = Instant::now() + Duration::from_secs(3);
+            self.network_changed();
+            if self.prefs.cross_network {
+                self.controls();
+            }
+        }
         if self.revoking && self.job.is_none() {
             self.revoking = false;
             let result = trust::forget(&self.record)
                 .and_then(|_| trust::forget(&self.record.with_extension("access")));
-            self.prefs = Preferences::default();
+            self.prefs = Preferences {
+                hide_discovery: !self.checked(47),
+                ..Preferences::default()
+            };
+            unsafe {
+                CheckDlgButton(self.hwnd, 46, BST_UNCHECKED);
+                CheckDlgButton(self.hwnd, 49, BST_UNCHECKED);
+            }
 
-            self.set(152, "");
-            self.set(153, "");
-            self.set(154, "");
+            self.setup_folders();
             unsafe {
                 SendDlgItemMessageW(self.hwnd, 40, CB_SETCURSEL, 0, 0);
             }
@@ -910,7 +1366,10 @@ impl Desk {
         if let Some(q) = self.queue.front() {
             let left = q.deadline.saturating_duration_since(Instant::now());
             if self.displayed.is_none() {
-                let body = &q.text;
+                if !self.theme.settings {
+                    self.show_settings(true);
+                }
+                let body = &self.queue.front().unwrap().text;
                 self.set(20, &body.replace('\n', "\r\n"));
                 self.displayed = Some(Instant::now());
                 self.controls();
@@ -943,6 +1402,7 @@ impl Desk {
         }
     }
     fn close(&mut self) {
+        self.end_assist("");
         self.closing = true;
         self.stop();
     }
@@ -952,15 +1412,29 @@ thread_local! {static UI:RefCell<Option<Desk>>=const {RefCell::new(None)};}
 // All callbacks run on the dialog thread. Native file choosers run a nested
 // message loop, so ignore reentrant timer notifications while a command runs.
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN) {
+        return theme::color(w as _, unsafe { GetDlgCtrlID(l as HWND) });
+    }
     UI.with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else {
+            // Setting an owner-drawn button's label or enabled state can send
+            // WM_DRAWITEM synchronously while Desk is handling the transition.
+            // Repaint after that borrow ends so the old action cannot linger.
+            if msg == WM_DRAWITEM && l != 0 {
+                let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
+                if item.CtlType == ODT_BUTTON && !item.hwndItem.is_null() {
+                    unsafe {
+                        windows_sys::Win32::Graphics::Gdi::InvalidateRect(item.hwndItem, null(), 0);
+                    }
+                    return 1;
+                }
+            }
             return 0;
         };
         if msg == WM_INITDIALOG {
             unsafe {
-                // Only the numeric port is editable. Avoid loading the input method
-                // on focus for this dialog and its existing controls. Future free-text
-                // fields need their own IME context. File pickers are separate dialogs.
+                // The device ID, passwords and port use ASCII. The separate
+                // viewer window retains its own keyboard input context.
                 ImmAssociateContextEx(hwnd, null_mut(), IACE_CHILDREN);
                 ImmAssociateContextEx(hwnd, null_mut(), 0);
                 let icon = LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1));
@@ -968,6 +1442,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             match Desk::new(hwnd) {
                 Ok(mut desk) => {
+                    desk.prepare_ui();
                     desk.render();
                     *slot = Some(desk);
                 }
@@ -987,11 +1462,44 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return 0;
         };
         match msg {
+            WM_PAINT => ui.paint(),
+            WM_DRAWITEM if l != 0 => ui.button(unsafe { &*(l as *const DRAWITEMSTRUCT) }),
+            WM_TIMER if w == 11 => {
+                ui.monitor();
+                ui.retry_desktop();
+            }
+            WM_TIMER if w == 12 => ui.reveal_local(false),
+            WM_TIMER if w == 10 => ui.reveal_password(false),
+            WM_ACTIVATE if w & 65535 == 0 => {
+                ui.reveal_password(false);
+                ui.reveal_local(false);
+            }
+            WM_COMMAND if w & 65535 == 222 && w >> 16 == EN_CHANGE as usize => ui.target_changed(),
+            WM_TIMER if matches!(w, 7..=9) => ui.reset_copy(w),
+            WM_TIMER if w == 6 => ui.poll_assist(),
+            WM_TIMER if w == 5 => ui.auto_check(),
+            WM_TIMER if w == 4 => ui.poll_update(),
+            WM_TIMER if w == 3 => {
+                if let Some(result) = ui.lan_task.as_ref().and_then(crate::lan::Task::result) {
+                    unsafe {
+                        KillTimer(hwnd, 3);
+                    }
+                    let message = result.to_owned();
+                    ui.lan_task = None;
+                    ui.log(message);
+                    ui.controls();
+                    ui.render();
+                }
+            }
             WM_TIMER if w == 1 && ui.job.is_some() => ui.tick(),
+            WM_TIMER if w == 2 && ui.waiting_network => {
+                ui.network_changed();
+                ui.render();
+            }
             WM_CLOSE => ui.close(),
             WM_COMMAND
                 if w >> 16 == BN_CLICKED as usize
-                    || (w >> 16 == CBN_SELCHANGE as usize && (w & 65535) == 40) =>
+                    || (w >> 16 == CBN_SELCHANGE as usize && matches!(w & 65535, 40 | 215)) =>
             {
                 let id = (w & 65535) as i32;
                 if id == 2 || (l != 0 && unsafe { GetDlgItem(hwnd, id) } == l as HWND) {
@@ -1018,7 +1526,14 @@ pub fn run() {
             Some(dialog),
             0,
         );
-        UI.with(|slot| slot.borrow_mut().take());
+        let swap = UI.with(|slot| {
+            slot.borrow_mut()
+                .take()
+                .and_then(|mut desk| desk.updates.installed.take())
+        });
+        if let Some(swap) = swap {
+            updates_ui::restart(swap);
+        }
         if result == -1 {
             MessageBoxW(
                 null_mut(),

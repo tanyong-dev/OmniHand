@@ -599,6 +599,8 @@ fn console_reconnect_fixture() {
                 Action::FindApp => assert!(r.grant(Operation::FindApp)),
                 Action::ManageApp => assert!(r.grant(Operation::ManageApp)),
                 Action::Desktop => assert!(r.grant(Operation::Desktop)),
+                Action::DesktopControl if !ask => assert!(r.grant(Operation::DesktopControl)),
+                Action::DesktopControl => r.reject("请在 Windows 勾选「允许桌面控制」"),
                 Action::AppWindow => assert!(r.grant(Operation::AppWindow)),
                 Action::Performance => {
                     assert!(r.grant(Operation::Performance));
@@ -621,7 +623,18 @@ fn console_reconnect_fixture() {
                 Action::Click => assert!(r.grant(Operation::TestPanel)),
                 _ => r.reject("请选择测试窗口"),
             },
-            Event::Activity(Action::Performance, true, _) => active += 1,
+            Event::Activity(Action::Performance, true, _) => {
+                active += 1;
+                if active == 1
+                    && let Some(path) = std::env::var_os("LAB_TEST_DISCOVERY")
+                {
+                    let name = window::identifier().unwrap();
+                    let tag =
+                        trust::discovery_tag(&lab.0.join("host"), &name, addr.parse().unwrap())
+                            .unwrap();
+                    std::fs::write(path, format!("{name} {tag}")).unwrap();
+                }
+            }
             Event::Activity(Action::Logs, true, _) => {
                 use std::fs::OpenOptions;
                 let mut log = OpenOptions::new()
@@ -838,4 +851,119 @@ fn only_host_can_remember_a_live_peer_without_interrupting_debugging() {
     client.send(b"connect").unwrap();
     assert_eq!(client.recv().unwrap(), b"pending");
     new.cancel();
+}
+
+#[test]
+fn first_pair_reports_full_only_after_the_local_host_saves_trust() {
+    for save in [false, true] {
+        let lab = Lab::new();
+        let (job, addr) = lab.start(Operation::Workspace(Mode::Ask));
+        let mut c = Session::device(
+            TcpStream::connect(&addr).unwrap(),
+            true,
+            hub::PURPOSE,
+            &lab.0.join("mac"),
+            |code, _| {
+                let q = question(&job);
+                assert!(q.pairing && q.text.lines().nth(1) == Some(code));
+                q.allow_and_remember();
+                Ok(())
+            },
+        )
+        .unwrap();
+        c.send(b"connect").unwrap();
+        let Event::SaveTrust(ack) = next(&job) else {
+            panic!("expected local save")
+        };
+        if save {
+            job.trust_current().unwrap();
+        }
+        ack.send(()).unwrap();
+        let expected: &[u8] = if save { b"full" } else { b"ask" };
+        assert_eq!(c.recv().unwrap(), expected);
+        drop(c);
+        let mut again = lab.connect(&addr, hub::PURPOSE, None).unwrap();
+        again.send(b"resume").unwrap();
+        let resumed: &[u8] = if save { b"full" } else { b"manual" };
+        assert_eq!(again.recv().unwrap(), resumed);
+        job.cancel();
+    }
+}
+
+#[test]
+fn declining_first_pair_keeps_workspace_available_without_trusting_peer() {
+    let lab = Lab::new();
+    let (job, addr) = lab.start(Operation::Workspace(Mode::Ask));
+    assert!(
+        lab.connect(&addr, hub::PURPOSE, Some((&job, false)))
+            .is_err()
+    );
+    while !matches!(next(&job), Event::Waiting(_)) {}
+    assert!(!lab.0.join("mac").exists() && !lab.0.join("host").exists());
+    let mut client = lab
+        .connect(&addr, hub::PURPOSE, Some((&job, true)))
+        .unwrap();
+    client.send(b"connect").unwrap();
+    assert_eq!(client.recv().unwrap(), b"ask");
+    job.cancel();
+    assert!(ended(&job).is_err());
+}
+
+#[test]
+fn move_listener_keeps_pair_and_pending_approval_deadline() {
+    let lab = Lab::new();
+    let (job, old) = lab.start(Operation::Workspace(Mode::Ask));
+    let mut first = lab.connect(&old, hub::PURPOSE, Some((&job, true))).unwrap();
+    let id = window::identifier().unwrap();
+    first.send(format!("connect:{id}").as_bytes()).unwrap();
+    assert_eq!(first.recv().unwrap(), b"ask");
+    drop(first);
+    while !matches!(next(&job), Event::Waiting(_)) {}
+    let host = lab.0.join("host");
+    let before = std::fs::read(&host).unwrap();
+    let replacement = TcpListener::bind("127.0.0.1:0").unwrap();
+    let new = replacement.local_addr().unwrap().to_string();
+    assert!(job.rebind(&new).is_err());
+    assert!(job.rebind("0.0.0.0:47321").is_err());
+    drop(replacement);
+    job.rebind(&new).unwrap();
+    assert!(matches!(next(&job),Event::Waiting(addr) if addr==new));
+    assert!(TcpStream::connect(&old).is_err());
+    let mut client = lab.connect(&new, hub::PURPOSE, None).unwrap();
+    client.send(format!("resume:{id}").as_bytes()).unwrap();
+    assert_eq!(client.recv().unwrap(), b"ask");
+    assert_eq!(before, std::fs::read(&host).unwrap());
+    assert_ne!(
+        trust::discovery_tag(&host, "a", old.parse().unwrap()).unwrap(),
+        trust::discovery_tag(&host, "a", new.parse().unwrap()).unwrap()
+    );
+    assert_ne!(
+        trust::discovery_tag(&host, "a", new.parse().unwrap()).unwrap(),
+        trust::discovery_tag(&host, "b", new.parse().unwrap()).unwrap()
+    );
+    job.cancel();
+    assert!(ended(&job).is_err());
+    assert!(job.rebind(&old).is_err());
+}
+
+#[test]
+fn moving_adapter_must_be_unambiguous() {
+    use trust::adapter_address;
+    let old = "192.168.10.20:47321".parse().unwrap();
+    let host = "192.168.20.30".parse().unwrap();
+    let mut avail = vec![
+        (host, "wifi".to_string()),
+        ("10.0.0.1".parse().unwrap(), "vpn".into()),
+    ];
+    assert_eq!(adapter_address("wifi", old, &avail), Some(host));
+    assert_eq!(adapter_address("old", old, &avail), None);
+    assert_eq!(adapter_address("", old, &avail), None);
+    avail.push(("192.168.20.31".parse().unwrap(), "wifi".into()));
+    assert_eq!(adapter_address("wifi", old, &avail), None);
+    avail.push((*old.ip(), "wifi".into()));
+    assert_eq!(adapter_address("wifi", old, &avail), Some(*old.ip()));
+    assert_eq!(
+        adapter_address("wifi", "127.0.0.1:47321".parse().unwrap(), &avail),
+        None
+    );
 }

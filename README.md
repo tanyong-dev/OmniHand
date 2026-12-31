@@ -5,14 +5,14 @@
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
   <br>
-  <a href="https://tanyong-dev.github.io/OmniHand/?lang=en">Homepage</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.16.0">Download v0.16.0</a>
+  <a href="https://tanyong-dev.github.io/OmniHand/?lang=en">Homepage</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v0.21.0">Download v0.21.0</a>
 </p>
 
 **OmniHand lets you and your AI agent operate a Windows PC from the same Mac console.** Watch a live window, hand a task to your agent over MCP, and take over when you need to. Optional SSH and SFTP bring the shell and files into the same workflow.
 
 > “Run the demo build on my test PC. Open Settings, take a screenshot, and show me the new log lines and GPU usage. Stop if a dialog appears.”
 
-**Developer preview · macOS → Windows x64** · The native UI is in Chinese. Our goal is for either device to take control. Today the Mac is the controller.
+**v0.21.0 · macOS ↔ Windows x64** · Either device can initiate or receive a remote desktop connection. The native UI is in Chinese.
 
 [Build & pair](#quick-start) · [Roadmap](ROADMAP.md) · [MCP tools](docs/mcp.md) · [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [中文手册](docs/guide.zh-CN.md)
 
@@ -25,7 +25,7 @@
 | Choose a trusted test package | Launch the same verified build on 2–8 connected PCs |
 | Use an existing OpenSSH profile | Run a command or transfer files using that account |
 
-The native console and MCP share a paired session. **The full desktop is view-only.** Input targets an application window using a fresh, single-use screenshot. You can pause sharing on Windows at any time.
+The native console and MCP share a paired session. Click, double-click, right-click, drag or scroll in a live app preview. The console automatically checks each action against a fresh, single-use screenshot. Enable 允许桌面控制 on Windows to click and type on the live desktop in the Mac console. The top-left menu filters the view to one app. Replay and MCP desktop viewing stay read-only. You can pause sharing on Windows at any time.
 
 ## Roadmap
 
@@ -33,20 +33,26 @@ The native console and MCP share a paired session. **The full desktop is view-on
 
 | Today | Next steps · planned |
 | :--- | :--- |
-| Live video for viewing; input tied to a fresh capture | **Control on live video.** Move the pointer, type, drag and scroll directly in the stream, including a separately authorized desktop mode. |
-| Direct connections on a trusted LAN | **Across networks.** Connect over the internet with verified device identities, direct connections when possible and encrypted relay fallback. |
-| Mac controls Windows. SSH requires an existing profile and service. | **Either device can lead.** Start with Windows → Mac. Bring file transfer and terminal setup into the app. |
+| Desktop dragging, typing and shortcuts | Type directly into the single-app live view |
+| Trusted LAN pairing and opt-in direct connections across networks | Test direct connectivity and recovery across different NATs |
+| OmniHand supports password-authenticated desktop control in either direction. SSH requires an existing profile and service. | Test reliability in both directions and bring file transfer and terminal setup into the app. |
 | People and agents share one session | **Hand off control.** Pause agent input, take over, then let the agent recheck the screen before resuming. |
 
 [See the milestones and acceptance scenarios →](ROADMAP.md)
 
 ## Quick start
 
-Use two trusted machines on the same LAN. Install Git and a current stable Rust toolchain on both. Build from the same revision.
+Download [both apps](https://omnihand.tanyarc.com/). They go online at launch by default. Choose **通过 ID 连接** and enter the other device’s nine-digit ID and password. **A valid password grants desktop control without another prompt.** Mac hosts need Screen Recording and Accessibility permissions.
+
+Run the Windows app from a writable folder. From v0.20 the app checks for updates at launch and every 24 hours. Confirm on Windows to download, verify, back up and restart the app.
+
+The steps below cover separate debugging access on a trusted LAN. Install Git and stable Rust on each machine where you build from source. Use the same revision when building both apps.
+
+For remote debugging across networks, enable **跨网直连** under **调试配置** on Windows and start sharing. On Mac, select **通过 ID 连接 → 配对 Windows 调试**. The one-time debug password expires in ten minutes and grants the Mac full, persistent debugging access.
 
 ### 1. Windows · share a device
 
-Use a Windows x64 desktop with the MSVC C++ build tools and Windows SDK. In PowerShell:
+If building from source, install the MSVC C++ build tools and Windows SDK on Windows x64 and run the following in PowerShell.
 
 ```powershell
 git clone https://github.com/tanyong-dev/OmniHand.git
@@ -55,7 +61,7 @@ cargo build --locked --release --bin device-desk --bin device-agent
 .\target\release\device-desk.exe
 ```
 
-Select the LAN address, keep approval mode (`审批授权`), then click **开启共享** (Start sharing). The default port is TCP 47321.
+Under **调试配置**, click **开启共享** (Start sharing). Leave **允许局域网发现** enabled and note the short name shown on Windows.
 
 ### 2. Mac · connect the console
 
@@ -68,7 +74,9 @@ bash scripts/build-console.sh
 open bin/OmniHand.app
 ```
 
-Add the Windows address and click **连接设备** (Connect). Compare all eight groups of the pairing code on both screens before confirming. Choose **窗口** (Window) to preview an app. SSH is optional.
+Find the matching name under **附近设备** (Nearby devices) and click **配对** (Pair). Compare all eight groups of the pairing code on both screens. On Windows, choose **配对并始终允许** to remember the Mac and resume sharing on launch and network changes, or **配对，之后审批** to approve each new session. The Mac verifies the paired identity before saving a new address. SSH is optional for screen sharing.
+
+For routed private subnets, click **＋** next to **我的设备** on the Mac and enter the Windows IPv4 address and sharing port. If needed, allow the Mac’s private IPv4 address under **局域网** on Windows. Nearby discovery stays on the local subnet.
 
 ### 3. Give your agent a first task
 

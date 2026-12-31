@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
+#[path = "device-lab/assist.rs"]
+mod assist;
+#[cfg(unix)]
 #[path = "device-lab/console.rs"]
 mod console;
 #[cfg(unix)]
@@ -29,6 +32,37 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     #[cfg(unix)]
     let args = match args.as_slice() {
+        [cmd] if cmd == "attended-desktop" => return assist::run(),
+        [cmd] if cmd == "desktop-id" => {
+            println!(
+                "{}",
+                pairing::signal::assist::Share::cached_number().unwrap_or_default()
+            );
+            return Ok(());
+        }
+        [cmd] if cmd == "desktop-recent" => {
+            println!(
+                "{}",
+                serde_json::to_string(&pairing::signal::assist::Desktop::recent()?)?
+            );
+            return Ok(());
+        }
+        [cmd, id] if cmd == "desktop-forget" => {
+            return pairing::signal::assist::Desktop::forget(id.parse()?);
+        }
+        [cmd, id] if matches!(cmd.as_str(), "signal-status" | "signal-info") => {
+            let (online, number) = pairing::signal::presence(id)?;
+            if cmd == "signal-status" {
+                println!("{online}");
+            } else {
+                println!("{}", serde_json::json!({"online":online,"number":number}));
+            }
+            return Ok(());
+        }
+        [cmd, id] if cmd == "discovery-hint" => {
+            println!("{}", pairing::trust::discovery_hint(id)?);
+            return Ok(());
+        }
         [cmd, id] if cmd == "forget-device" => {
             return pairing::trust::forget(&pairing::trust::console_path(id)?);
         }
@@ -44,16 +78,28 @@ fn main() -> Result<()> {
     };
     match args.as_slice() {
         #[cfg(unix)]
-        [cmd, ip, profile] if cmd == "ssh-worker" => return ssh::start(ip, profile),
+        [cmd, ip, profile, rest @ ..] if cmd == "ssh-worker" && rest.len() <= 1 => {
+            return ssh::start(ip, profile, rest.first().map(String::as_str));
+        }
+        #[cfg(unix)]
+        [cmd, number, token, session] if cmd == "join-by-id" => {
+            pairing::join_by_id(number, token, session)?
+        }
         #[cfg(unix)]
         [cmd, addr, id, rest @ ..]
             if rest.len() <= 1
-                && matches!(cmd.as_str(), "hub" | "resume" | "hub-ssh" | "resume-ssh") =>
+                && matches!(
+                    cmd.strip_prefix("signal-").unwrap_or(cmd),
+                    "hub" | "resume" | "hub-ssh" | "resume-ssh"
+                ) =>
         {
             pairing::broker(
                 addr,
                 id,
-                cmd.starts_with("resume"),
+                cmd.strip_prefix("signal-")
+                    .unwrap_or(cmd)
+                    .starts_with("resume"),
+                cmd.starts_with("signal-"),
                 cmd.ends_with("-ssh"),
                 rest.first().map(String::as_str),
             )?
@@ -81,7 +127,13 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         [cmd, addr, flag] if cmd == "window" && flag == "--click" => view::start(addr, true, None)?,
         #[cfg(unix)]
-        [cmd, addr, id] if cmd == "run-window" => view::start(addr, id != "desktop", Some(id))?,
+        [cmd, addr, id] if cmd == "run-window" => view::start(
+            addr,
+            !matches!(id.as_str(), "desktop" | "desktop-control"),
+            Some(id),
+        )?,
+        #[cfg(unix)]
+        [cmd, id] if cmd == "desktop-pointer" => view::pointer_feed(id)?,
         #[cfg(unix)]
         [cmd, token, addr] if cmd == "extension-request" => {
             use std::io::Read;

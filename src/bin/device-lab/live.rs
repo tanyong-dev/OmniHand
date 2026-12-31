@@ -82,9 +82,9 @@ impl Endpoint {
                     Ok((mut socket, _)) => {
                         if let Some((when, bytes)) = &latest
                             && when.elapsed() < FRESH
+                            && socket.set_nonblocking(false).is_ok()
+                            && socket.set_write_timeout(Some(IO_WAIT)).is_ok()
                         {
-                            socket.set_nonblocking(false)?;
-                            socket.set_write_timeout(Some(IO_WAIT))?;
                             let _ = socket.write_all(bytes);
                         }
                     }

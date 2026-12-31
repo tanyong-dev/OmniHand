@@ -62,6 +62,19 @@ import AppKit
             let before=try brightness(44),flash=try brightness(45),after=try brightness(46)
             precondition(before<0.1 && flash>0.9 && after<0.1)
             print("PASS isolated white frame at 1.500s, adjacent frames black")
+            feed.position=44
+            finishSeek()
+            let click=PreviewGesture(image:feed.picture!,time:Date(),start:CGPoint(x:0.5,y:0.5),action:.click)
+            func snapshot() -> Shot {
+                let frame=feed.picture!
+                let png=NSBitmapImageRep(cgImage:frame).representation(using:.png,properties:[:])!
+                return Shot(meta:.init(frame:"test",width:frame.width,height:frame.height),data:png)
+            }
+            _ = try click.payload(for:snapshot())
+            feed.position=45
+            finishSeek()
+            precondition((try? click.payload(for:snapshot())) == nil)
+            print("PASS decoded H.264 matches a fresh PNG and rejects the changed frame")
         }
         feed.togglePlayback()
         let end=Date().addingTimeInterval(6)

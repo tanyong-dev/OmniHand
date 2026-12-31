@@ -2,9 +2,11 @@
 import os
 import re
 import select
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import zipfile
 from session_smoke import terminal, AGENT, BIN, code, endpoint, wait_for
 from window_smoke import fixture_path
@@ -62,6 +64,7 @@ def run(mode, root, fixture, window=None):
 
 
 def trusted(root,fixture):
+    os.environ["LAB_TEST_DISCOVERY"] = str(root/"service.txt")
     with terminal(fixture, "--ignored", "--nocapture", "console_reconnect_fixture",capture_result=True) as (host,fd):
         addr = re.search(rb"ready 127\.0\.0\.1:(\d+)",wait_for(fd,"ready 127.0.0.1:"))
         with subprocess.Popen([BIN/"console-test","trusted",root,addr.group(1).decode()],
@@ -73,11 +76,29 @@ def trusted(root,fixture):
                 assert token in wait_for(fd,"校验码")
                 os.write(fd,token+b"\n")
                 ui.stdin.write(token+b"\n")
-                assert ui.wait(timeout=35)==0
+                # Drain the fixture PTY while exercising repeated capture/input.
+                # On macOS its small output buffer can otherwise block the agent.
+                deadline = time.monotonic() + 35
+                while ui.poll() is None and time.monotonic() < deadline:
+                    if select.select([fd], [], [], 0.1)[0] and not os.read(fd, 4096):
+                        break
+                assert ui.wait(timeout=max(0.1, deadline-time.monotonic())) == 0
+                if not os.getenv("LAB_TEST_CONTINUITY"):
+                    report = ui.stdout.read()
+                    assert b"PASS stale endpoint replacement" in report
+                    if os.getenv("LAB_TEST_STALE_PORT"):
+                        assert b"PASS stale discovery fallback" in report
+                        print("PASS stale discovery fallback to the authenticated address",flush=True)
+                    print("PASS discovery hint, mismatched endpoint ignored, authenticated address migration",flush=True)
+                    assert b"PASS live click" in report and b"PASS desktop mouse and keyboard" in report
+                    print("PASS default desktop, move, click, right, drag, IME, shortcut, Enter, focus loss and read-only isolation", flush=True)
+                    print("PASS live preview gestures, stale frame, focus loss, pause and stream change", flush=True)
                 assert host.wait(timeout=6)==0
                 assert b"test result: ok. 1 passed; 0 failed" in host.stdout.read()
             finally:
                 if ui.poll() is None: ui.terminate()
+    os.environ.pop("LAB_TEST_DISCOVERY")
+    (root/"service.txt").unlink()
     assert not list((root/".device-lab").glob("*"))
     print("PASS single link, metrics + logs + ZIP + simulated window capture and click, missing target, reconnect after broker loss, forget",flush=True)
 
@@ -86,16 +107,22 @@ if __name__ == "__main__":
     fixture = fixture_path()
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="dl-ui-") as home:
         os.environ["HOME"] = home
+        os.environ["TMPDIR"] = home
         root = Path(home)
         (root/"app.log").write_text("old content\n")
         with zipfile.ZipFile(root/"sample.zip", "w") as archive:
             archive.writestr("demo", b"fixture"*65536)
-        trusted(root,fixture)
+        # Reserve a stale address without listening or contacting another app.
+        with socket.socket() as stale:
+            stale.bind(("127.0.0.1", 0))
+            os.environ["LAB_TEST_STALE_PORT"] = str(stale.getsockname()[1])
+            trusted(root,fixture)
+            os.environ.pop("LAB_TEST_STALE_PORT")
         os.environ["LAB_FIXTURE_ASK"]="1"
         os.environ["LAB_TEST_CONTINUITY"]="1"
         try:
             trusted(root,fixture)
-            print("PASS approval continuity across transport loss and Mac shutdown, explicit end clears restore",flush=True)
+            print("PASS read-only desktop fallback, approval continuity across transport loss and Mac shutdown, explicit end clears restore",flush=True)
         finally:
             os.environ.pop("LAB_FIXTURE_ASK")
             os.environ.pop("LAB_TEST_CONTINUITY")

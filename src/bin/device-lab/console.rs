@@ -71,9 +71,14 @@ pub fn serve() -> Result<()> {
         }
         match server.accept() {
             Ok((mut socket, _)) => {
-                socket.set_nonblocking(false)?;
-                socket.set_read_timeout(Some(Duration::from_secs(1)))?;
-                socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+                // A cancelled local caller cannot terminate the shared bridge.
+                let wait = Some(Duration::from_secs(1));
+                if socket.set_nonblocking(false).is_err()
+                    || socket.set_read_timeout(wait).is_err()
+                    || socket.set_write_timeout(wait).is_err()
+                {
+                    continue;
+                }
                 let Ok(req) = read_line(&mut BufReader::new(&socket), REQUEST) else {
                     continue;
                 };

@@ -38,6 +38,7 @@ public sealed class FixtureDialog {
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint id);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w, out Rectangle rect);
     [DllImport("user32.dll",EntryPoint="SendMessageW")] static extern IntPtr Send(IntPtr w,uint m,int a,int b);
@@ -78,6 +79,23 @@ public sealed class FixtureDialog {
     }
     [DllImport("user32.dll",EntryPoint="SendMessageW")] static extern IntPtr SendMessagePtr(IntPtr w,uint m,int a,IntPtr b);
     public bool Enabled(int id){return IsWindowEnabled(Control(id));}
+    public void CheckNavigation(){
+        Check(window);
+        Rectangle initial;
+        if(!GetClientRect(window,out initial) || initial.Width<=0 || initial.Height<=0)
+            throw new Exception("Invalid main window size");
+        // Home, connect, settings, back to home. Leave the fixture on settings.
+        foreach(int page in new int[]{201,203,202,201,202}){
+            Send(Control(page),0xf5,0,0);
+            Rectangle current;
+            if(!GetClientRect(window,out current) || current!=initial)
+                throw new Exception("Window resized on navigation to "+page);
+            if(IsWindowVisible(Control(219))!=(page==201) ||
+               IsWindowVisible(Control(222))!=(page==203) ||
+               IsWindowVisible(Control(110))!=(page==202))
+                throw new Exception("Unexpected visible controls on page "+page);
+        }
+    }
     public void Press(int id){
         if(!Enabled(id) || Read(10)!="127.0.0.1") throw new Exception("not a loopback button");
         Send(Control(id),0xf5,0,0);
@@ -111,6 +129,8 @@ public sealed class FixtureDialog {
     $ui=Start-Process -FilePath "$PSScriptRoot\device-desk.exe" -WorkingDirectory $PSScriptRoot -PassThru
     Await-Test { $ui.Refresh(); $ui.MainWindowHandle -ne 0 } 'test dialog'
     $d=[FixtureDialog]::new($ui.MainWindowHandle,$ui.Id)
+    $d.CheckNavigation()
+    Report 'PASS stable main window size and page visibility'
     if ($d.Enabled(30) -or $d.Enabled(32) -or !$d.Enabled(10)) { throw 'Invalid initial state' }
     if ($d.Read(110) -ne '47321') {throw 'Unexpected port'}
     $d.Loopback($port)
@@ -186,6 +206,7 @@ public sealed class FixtureDialog {
     $ui=Start-Process -FilePath "$PSScriptRoot\device-desk.exe" -WorkingDirectory $PSScriptRoot -PassThru
     Await-Test { $ui.Refresh(); $ui.MainWindowHandle -ne 0 } 'relaunch dialog'
     $d=[FixtureDialog]::new($ui.MainWindowHandle,$ui.Id)
+    $d.CheckNavigation()
     Await-Test { $d.Enabled(32) -and $d.Read(10) -eq '127.0.0.1' -and $d.Read(110) -eq [string]$port } 'resume local port'
     Report 'PASS selected mode and loopback restored after relaunch'
     $client=Start-Process -FilePath "$PSScriptRoot\fixture.exe" -WorkingDirectory $PSScriptRoot -ArgumentList '--ignored --nocapture loopback_controller' -RedirectStandardOutput .\second.out -RedirectStandardError .\second.err -WindowStyle Hidden -PassThru

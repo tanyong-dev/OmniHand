@@ -1,4 +1,4 @@
-//! Explicitly paired, on-demand client-area frames. No general input channel.
+//! Window sessions, desktop viewing and a separate host-enabled desktop pointer scope.
 use super::{SETUP, Session, address, cancellable, prompt};
 use crate::MAX_REPORT;
 use anyhow::{Result, ensure};
@@ -22,6 +22,7 @@ const EDGE: u32 = 1280;
 pub const MAX_WAIT_MS: u16 = 10_000;
 const MAX_PIXELS: u32 = 16_777_216;
 pub(super) const DESKTOP: &[u8] = b"device-lab/desktop-view/v1";
+pub(super) const DESKTOP_CONTROL: &[u8] = b"device-lab/desktop-input/v2";
 const START: &[u8] = b"window.start";
 const READY: &[u8] = b"window.ready";
 
@@ -71,6 +72,8 @@ pub struct Click {
 #[serde(deny_unknown_fields)]
 enum Request {
     Video,
+    Pointer(DesktopEvent),
+    Keyboard(DesktopKey),
     Ping,
     Capture,
     Preview { edge: u32, region: Option<[u32; 4]> },
@@ -195,6 +198,73 @@ impl Preview {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseAction {
+    Move,
+    Click,
+    Right,
+    Begin,
+    Drag,
+    End,
+    Cancel,
+    Wheel(i16),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopEvent {
+    pub x: u16,
+    pub y: u16,
+    pub action: MouseAction,
+}
+
+impl DesktopEvent {
+    fn valid(self) -> bool {
+        match self.action {
+            MouseAction::Wheel(ticks) => matches!(ticks,-12..=-1|1..=12),
+            _ => true,
+        }
+    }
+}
+
+/// A committed text fragment or a complete keystroke. Never transmit a
+/// standalone modifier that could remain depressed across disconnections.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DesktopKey {
+    Text { text: String },
+    Stroke { vk: u16, mods: u8 },
+}
+impl DesktopKey {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Text { text } => {
+                !text.is_empty()
+                    && text.encode_utf16().count() <= 256
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Stroke { vk, mods } => {
+                *mods <= 7
+                    && matches!(*vk,
+                8 | 9 | 13 | 27 | 32..=40 | 45..=46 | 48..=57 | 65..=90 |
+                112..=123 | 186..=192 | 219..=222)
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_keyboard_validation() {
+    let text = |s: &str| DesktopKey::Text { text: s.into() }.valid();
+    assert!(text("中文🧪"));
+    assert!(!text("") && !text("a\nb") && !text(&"🧪".repeat(129)));
+    assert!(DesktopKey::Stroke { vk: 65, mods: 3 }.valid());
+    assert!(!DesktopKey::Stroke { vk: 17, mods: 0 }.valid());
+    assert!(!DesktopKey::Stroke { vk: 65, mods: 8 }.valid());
+    assert!(serde_json::from_str::<DesktopKey>(r#"{"text":"a","vk":65,"mods":0}"#).is_err());
+}
+
 pub enum Outcome {
     Picture(Frame, Vec<u8>),
     Sent,
@@ -228,6 +298,22 @@ impl Client<'_> {
     }
     pub fn active(&self) -> bool {
         Instant::now() < self.until && !self.stop.load(Ordering::Acquire)
+    }
+    pub fn pointer(&mut self, event: DesktopEvent) -> Result<bool> {
+        ensure!(event.valid() && self.active(), "无效的桌面事件");
+        Ok(matches!(
+            self.request(Request::Pointer(event), 2)?,
+            Response::Sent
+        ))
+    }
+    pub fn keyboard(&mut self, event: DesktopKey) -> Result<bool> {
+        if !event.valid() || !self.active() {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.request(Request::Keyboard(event), 2)?,
+            Response::Sent
+        ))
     }
     pub fn video_ticket(&mut self) -> Result<String> {
         match self.request(Request::Video, 5)? {
@@ -341,15 +427,18 @@ pub fn connect(
     run: impl FnOnce(&mut Client<'_>) -> Result<()>,
 ) -> Result<()> {
     ensure!(io::stdin().is_terminal(), "需要本机终端确认");
-    let desktop = run_id == Some("desktop");
-    ensure!(!desktop || !click, "桌面只支持查看");
+    let control = run_id == Some("desktop-control");
+    let desktop = control || run_id == Some("desktop");
+    ensure!(!desktop || !click, "桌面不接受截图指令");
     let run_id = run_id.filter(|_| !desktop);
     let app = run_id.and_then(|id| id.strip_prefix("app:"));
     let run_id = app.or(run_id);
     #[cfg(unix)]
     let local = super::hub::mac::open(
         addr,
-        if desktop {
+        if control {
+            DESKTOP_CONTROL
+        } else if desktop {
             DESKTOP
         } else if app.is_some() {
             super::focus::WINDOW

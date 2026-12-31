@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="下载 OmniHand 正式版。Mac 和 Windows 双向远程控制，画面和键鼠操作在设备间直传。">
+<title>OmniHand · Mac 与 Windows 下载</title>
+<link rel="icon" href="/mark.svg">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f4f8ff;--sub:#abc0dd;--aqua:#7cf7df;--line:#23395b}
+body{margin:0;background:radial-gradient(ellipse at 75% 28%,#113266 0,transparent 46%),#08152b;color:var(--ink);font:16px/1.7 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+body>*,main>section{max-width:1140px;margin:auto}
+a{color:inherit;text-underline-offset:5px;text-decoration:none}
+a:hover{color:var(--aqua)}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:18px}
+header{height:90px;border-bottom:1px solid var(--line)}
+.brand{font-size:22px;font-weight:720;letter-spacing:-.6px;display:inline-flex;align-items:center;gap:11px}
+nav{display:flex;align-items:center;gap:32px;color:var(--sub);font-size:15px}
+.hero{display:grid;align-items:center;grid-template-columns:53% 47%;padding:64px 0}
+.hero>img{width:100%;height:auto}
+.eyebrow{color:var(--aqua);letter-spacing:2px;font:600 13px/1.6 ui-monospace,monospace}
+h1{font-size:clamp(42px,4.6vw,66px);letter-spacing:-.05em;line-height:1.18;margin:19px 0 24px}
+p{color:var(--sub);margin:0;max-width:29em}
+.lead{font-size:18px;line-height:1.85}
+.downloads{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 14px}.download{display:inline-flex;align-items:center;gap:14px;background:var(--aqua);padding:14px 20px;color:#042540;font-weight:700;border-radius:12px;margin:0;transition:background .2s}
+.download:hover{color:#042540;background:#a4ffed}
+.meta{font-size:14px;color:var(--sub)}
+.meta a,footer a{text-decoration:underline}
+#guide{border-top:1px solid var(--line);padding:38px 0 56px}
+h2{margin:0 0 26px;font-size:26px}
+ol{display:grid;grid-template-columns:repeat(3,1fr);gap:46px;padding:0;margin:0;list-style:none;counter-reset:step}
+li{counter-increment:step}
+h3{display:flex;align-items:center;gap:12px;font-size:18px;margin:0 0 12px}
+h3:before{content:'0' counter(step);color:var(--aqua);font:500 15px ui-monospace,monospace}
+li p{font-size:15px}
+details{margin-top:30px;color:var(--sub);font-size:14px}
+summary{cursor:pointer;color:var(--ink);width:fit-content}
+details p{max-width:70em;margin-top:12px}
+code{color:#d6e7fb;overflow-wrap:anywhere}
+footer{border-top:1px solid var(--line);padding:20px 0 36px;color:var(--sub);font-size:13px}
+@media(max-width:1240px){body{padding:0 5vw}}
+@media(max-width:780px){body{padding:0 6vw}.hero,ol{grid-template-columns:1fr}.hero{padding:46px 0 12px}.hero>img{max-width:350px;margin:auto}nav{font-size:14px;gap:16px}.brand{font-size:19px;gap:7px}.brand img{width:30px}header{height:72px}ol{gap:26px}.lead{font-size:16px}.downloads{margin-top:24px}footer{flex-wrap:wrap}h1{font-size:clamp(36px,9vw,49px)}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/mark.svg" width="36" alt="">OmniHand</a>
+<nav><a href="#guide">使用指南</a><a href="https://github.com/tanyong-dev/OmniHand">GitHub ↗</a></nav></header>
+<main>
+<section class="hero">
+<div><div class="eyebrow">MAC ↔ WINDOWS &nbsp; / &nbsp; v@VERSION@</div>
+<h1>Mac 和 Windows<br>双向远程控制</h1>
+<p class="lead">通过设备 ID 和密码连接，画面和键鼠操作在两台设备间直传。密码验证成功后即可控制，请只向可信的人提供密码。</p>
+<div class="downloads"><a class="download" href="/updates/@VERSION@/device-desk.exe" download="device-desk.exe"><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Windows x64</a>
+<a class="download" href="@MAC_URL@">macOS · Apple Silicon</a></div>
+<div class="meta">Windows @SIZE@ MB · macOS 14+ · <a href="/updates/@VERSION@/SHA256SUMS">SHA-256</a> · <a href="https://github.com/tanyong-dev/OmniHand/releases/tag/v@VERSION@">发布说明</a></div></div>
+<img src="/control.svg" width="560" height="470" alt="Mac 控制台与 Windows 应用直连示意图">
+</section>
+<section id="guide">
+<h2>首次连接</h2>
+<ol><li><h3>打开两端应用</h3><p>Windows 运行 device-desk.exe，Mac 解压后打开 OmniHand.app。应用默认自动上线。要让对方操作 Mac，需先允许屏幕录制和辅助功能。</p></li>
+<li><h3>通过 ID 连接</h3><p>在控制端点「通过 ID 连接」，选择远程桌面，输入对方的 9 位 ID 和当前密码。随机密码默认每 10 分钟刷新。</p></li>
+<li><h3>管理接入</h3><p>被控端可随时断开连接。已连接过的设备可在密码有效时重连。要阻止重连，请点「暂停接入」或更换密码。</p></li></ol>
+<details open><summary>从旧版升级</summary><p>使用 v0.19 或更早版本时，先退出 Windows 旧程序，备份后将下载的 <code>device-desk.exe</code> 放回原目录，用原账户打开。v0.20 起会自动检查更新，确认后下载、备份并重启。</p></details>
+<details><summary>更新验证与网络说明</summary><p>首次下载可对照 SHA-256 校验文件。Mac 版使用临时签名，未经 Apple 公证。Windows 版未做 Authenticode 签名。内置更新器通过 HTTPS 获取清单，验证 Ed25519 签名和文件摘要。跨网直连需两端能互通 UDP，协调服务不提供画面中继。</p><p>Windows SHA-256<br><code>@SHA@</code></p></details>
+</section>
+</main><footer><span>OmniHand · macOS ↔ Windows</span><a href="https://github.com/tanyong-dev/OmniHand">项目与源码 ↗</a></footer>
+</body>
+</html>

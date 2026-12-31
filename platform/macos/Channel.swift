@@ -69,7 +69,10 @@ enum Phase { case idle, opening, pairing, waiting, active, stopping }
     weak var owner: Peer?
     private var lockedID:String?
     var locked:Bool {lockedID != nil}
-    var canLock:Bool {feature == .window && phase == .active && runID != nil && runID != "desktop"}
+    var desktopControl: Bool { runID == "desktop-control" }
+    var desktop: Bool { desktopControl || runID == "desktop" }
+    var canLock:Bool {feature == .window && phase == .active && runID != nil && !desktop}
+    var selectedWindow: (id:String, title:String)?
     func accepts(_ target:String?) -> Bool {lockedID==nil || lockedID==target}
     func lock(_ on:Bool) throws {
         guard !on || canLock else{throw LabError("请先接入应用或测试包")}
@@ -84,7 +87,7 @@ enum Phase { case idle, opening, pairing, waiting, active, stopping }
             stop()
             nextRun = (peer,peer.link.token,run)
         } else {
-            click = run != "desktop"
+            click = run != "desktop" && run != "desktop-control"
             start(peer, run:run)
         }
     }
@@ -150,6 +153,7 @@ enum Phase { case idle, opening, pairing, waiting, active, stopping }
         case .window:
             if !restoring {peer.live.stop();peer.link.resumeWindow=nil}
             runID = run
+            if desktop { click = false }
             if let run { args = ["run-window",address,run] }
             else { args = ["window",address] + (click ? ["--click"] : []) }
         case .package:
@@ -204,8 +208,10 @@ enum Phase { case idle, opening, pairing, waiting, active, stopping }
         else { note = error.isEmpty ? "会话已结束" : "" }
         if feature == .window {
             if owner?.live.runner != nil {owner?.live.pause()}
+            let viewInstead = desktopControl && !stopped && nextRun == nil && (error.contains("允许桌面控制") || error.contains("未知操作") || error.contains("等待 Mac 指定应用"))
             click = false
             runID = nil
+            if viewInstead, let owner, owner.link.ready { follow(owner,run:"desktop"); return }
             if let (peer,token,id) = nextRun {
                 nextRun = nil
                 if peer.link.ready && token == peer.link.token { follow(peer,run:id) }
@@ -267,8 +273,8 @@ enum Phase { case idle, opening, pairing, waiting, active, stopping }
             if line.hasPrefix("等待 Windows") { note = "正在连接窗口…" }
             if line.range(of: #"^窗口会话 [0-9a-f]{24} "#, options: .regularExpression) != nil {
                 session = String(line.split(separator: " ")[1])
-                phase = .active; note = click ? "可操作" : "只读窗口"
-                if let owner,let runID,runID != "desktop",owner.link.ready {
+                phase = .active; note = click || desktopControl ? "可操作" : "只读窗口"
+                if let owner,let runID,!desktop,owner.link.ready {
                     owner.link.resumeWindow=runID
                     if owner.autoRecord {owner.live.play(owner,edge:1280)}
                 }
